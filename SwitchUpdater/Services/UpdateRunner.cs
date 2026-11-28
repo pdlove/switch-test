@@ -1,0 +1,84 @@
+using System.Text;
+using SwitchUpdater.Models;
+
+namespace SwitchUpdater.Services;
+
+/// <summary>
+/// Schedules switches so that at most N subnets are worked on at once and
+/// never more than one switch per subnet at the same time.
+/// </summary>
+public sealed class UpdateRunner(AppSettings settings)
+{
+    public string RunLogFolder { get; } = Path.Combine(settings.LogFolder, DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
+
+    /// <param name="abort">Cancels running switches immediately.</param>
+    /// <param name="stopNew">Lets running switches finish but starts no new ones.</param>
+    public async Task RunAsync(IReadOnlyList<SwitchEntry> entries, CancellationToken abort, CancellationToken stopNew)
+    {
+        var worker = new SwitchWorker(settings, RunLogFolder);
+        var groups = entries
+            .Where(e => e.Status == SwitchStatus.Pending)
+            .GroupBy(e => e.Subnet, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var e in groups.SelectMany(g => g))
+            SwitchEntry.Ui(() => { e.Status = SwitchStatus.Queued; e.Step = "Waiting for a free subnet slot"; });
+
+        using var slots = new SemaphoreSlim(Math.Max(1, settings.MaxConcurrentSubnets));
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(abort, stopNew);
+
+        var tasks = groups.Select(async group =>
+        {
+            try
+            {
+                await slots.WaitAsync(waitCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                foreach (var e in group) Unqueue(e);
+                return;
+            }
+
+            try
+            {
+                foreach (var e in group)
+                {
+                    if (abort.IsCancellationRequested || stopNew.IsCancellationRequested) { Unqueue(e); continue; }
+                    await Task.Run(() => worker.RunAsync(e, abort));
+                }
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }).ToList();
+
+        await Task.WhenAll(tasks);
+    }
+
+    private static void Unqueue(SwitchEntry e) =>
+        SwitchEntry.Ui(() => { if (e.Status == SwitchStatus.Queued) { e.Status = SwitchStatus.Pending; e.Step = "Not started"; } });
+
+    /// <summary>Call on the UI thread after <see cref="RunAsync"/> completes.</summary>
+    public void WriteSummary(IReadOnlyList<SwitchEntry> entries)
+    {
+        try
+        {
+            Directory.CreateDirectory(RunLogFolder);
+            var sb = new StringBuilder("Name,Host,Type,Subnet,Status,Model,VersionBefore,VersionAfter,BackupFile,Elapsed,Message\n");
+            foreach (var e in entries)
+                sb.AppendLine(string.Join(',', new[]
+                {
+                    e.Name, e.HostText, e.TypeText, e.Subnet, e.Status.ToString(), e.Model,
+                    e.VersionBefore, e.VersionAfter, e.BackupFile, e.Elapsed, e.Step,
+                }.Select(Csv)));
+            File.WriteAllText(Path.Combine(RunLogFolder, "summary.csv"), sb.ToString());
+        }
+        catch
+        {
+            // summary is best effort
+        }
+    }
+
+    private static string Csv(string s) => s.Contains(',') || s.Contains('"') ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
+}

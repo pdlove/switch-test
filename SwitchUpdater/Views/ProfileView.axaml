@@ -1,0 +1,87 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:m="using:SwitchUpdater.Models"
+             x:Class="SwitchUpdater.Views.ProfileView"
+             x:DataType="m:TypeProfile">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.h">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="0,14,0,6" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Margin" Value="0,0,12,0" />
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="Opacity" Value="0.65" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="0,0,0,4" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="TextBox.mono">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="TextBox.cmds">
+      <Setter Property="AcceptsReturn" Value="True" />
+      <Setter Property="MinHeight" Value="70" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+    </Style>
+    <Style Selector="Grid.form > :is(Control)">
+      <Setter Property="Margin" Value="0,3" />
+    </Style>
+  </UserControl.Styles>
+
+  <StackPanel>
+    <TextBlock Classes="h" Text="Login and firmware" />
+    <Grid Classes="form" ColumnDefinitions="200,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
+      <TextBlock Grid.Row="0" Classes="label" Text="Username" />
+      <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Username}" />
+      <TextBlock Grid.Row="1" Classes="label" Text="Password" />
+      <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Password}" PasswordChar="•" PlaceholderText="not saved to disk" />
+      <TextBlock Grid.Row="2" Classes="label" Text="SSH port" />
+      <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding Port}" Minimum="1" Maximum="65535" FormatString="0" HorizontalAlignment="Left" Width="160" />
+      <TextBlock Grid.Row="3" Classes="label" Text="Firmware file (default)" />
+      <TextBox Grid.Row="3" Grid.Column="1" Classes="mono" Text="{Binding FirmwareFile}" PlaceholderText="file name on the TFTP server; can be overridden per switch in the list" />
+      <TextBlock Grid.Row="4" Classes="label" Text="Target version" />
+      <TextBox Grid.Row="4" Grid.Column="1" Classes="mono" Text="{Binding TargetVersion}" PlaceholderText="optional, e.g. v7.4.3 or 3.3.0.16 — checked after reboot" />
+      <TextBlock Grid.Row="5" Classes="label" Text="Backup file name" />
+      <TextBox Grid.Row="5" Grid.Column="1" Classes="mono" Text="{Binding BackupFileName}" />
+    </Grid>
+
+    <TextBlock Classes="h" Text="Pre-update commands" />
+    <TextBlock Classes="hint" Text="Run after the backup and before the upgrade. One command per line; '#' lines are ignored." />
+    <TextBox Classes="mono cmds" Text="{Binding PreUpdateCommands}" />
+
+    <TextBlock Classes="h" Text="Post-update commands" />
+    <TextBlock Classes="hint" Text="Run after the switch is back up on the new firmware (or after the pre-update commands when not upgrading)." />
+    <TextBox Classes="mono cmds" Text="{Binding PostUpdateCommands}" />
+
+    <TextBlock Classes="h" Text="Advanced" />
+    <TextBlock Classes="hint" Text="Placeholders: {tftp} {firmware} {backupfile} {name} {host} {date} {time} {type}. (y/n) questions are answered automatically and paging prompts are skipped." />
+    <Grid Classes="form" ColumnDefinitions="200,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+      <TextBlock Grid.Row="0" Classes="label" Text="Session init commands" />
+      <TextBox Grid.Row="0" Grid.Column="1" Classes="mono cmds" MinHeight="40" Text="{Binding SessionInitCommands}" />
+      <TextBlock Grid.Row="1" Classes="label" Text="Identify command" />
+      <TextBox Grid.Row="1" Grid.Column="1" Classes="mono" Text="{Binding IdentifyCommand}" />
+      <TextBlock Grid.Row="2" Classes="label" Text="Identify regex" />
+      <TextBox Grid.Row="2" Grid.Column="1" Classes="mono" Text="{Binding IdentifyPattern}" />
+      <TextBlock Grid.Row="3" Classes="label" Text="Version command" />
+      <TextBox Grid.Row="3" Grid.Column="1" Classes="mono" Text="{Binding VersionCommand}" />
+      <TextBlock Grid.Row="4" Classes="label" Text="Version regex" />
+      <TextBox Grid.Row="4" Grid.Column="1" Classes="mono" Text="{Binding VersionPattern}" />
+      <TextBlock Grid.Row="5" Classes="label" Text="Backup commands" />
+      <TextBox Grid.Row="5" Grid.Column="1" Classes="mono cmds" MinHeight="40" Text="{Binding BackupCommands}" />
+      <TextBlock Grid.Row="6" Classes="label" Text="Upgrade commands" VerticalAlignment="Top" Margin="0,6,12,0" />
+      <StackPanel Grid.Row="6" Grid.Column="1">
+        <TextBox Classes="mono cmds" MinHeight="40" Text="{Binding UpgradeCommands}" />
+        <TextBlock Classes="hint" Text="The last command must make the switch reboot." />
+      </StackPanel>
+      <TextBlock Grid.Row="7" Classes="label" Text="Error regex" />
+      <TextBox Grid.Row="7" Grid.Column="1" Classes="mono" Text="{Binding ErrorPattern}" />
+      <TextBlock Grid.Row="8" Classes="label" Text="Answer to (y/n)" />
+      <TextBox Grid.Row="8" Grid.Column="1" Classes="mono" Text="{Binding ConfirmResponse}" HorizontalAlignment="Left" Width="80" />
+    </Grid>
+  </StackPanel>
+</UserControl>

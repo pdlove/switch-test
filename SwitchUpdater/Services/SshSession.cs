@@ -1,0 +1,432 @@
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using Renci.SshNet;
+using Renci.SshNet.Common;
+using SwitchUpdater.Models;
+
+namespace SwitchUpdater.Services;
+
+public enum WaitResult { Prompt, Disconnected, Timeout }
+
+/// <summary>Credentials were rejected; retrying would only risk locking the account.</summary>
+public sealed class LoginFailedException(string message) : Exception(message);
+
+/// <summary>
+/// Interactive SSH shell to a switch. All output is cleaned of terminal escape codes and copied
+/// into the switch's transcript. Paging prompts and (y/n) confirmations are answered automatically.
+/// </summary>
+public sealed partial class SshSession : IDisposable
+{
+    private static readonly TimeSpan IdleBeforeMatch = TimeSpan.FromMilliseconds(400);
+
+    [GeneratedRegex(@"^[\w.\-@()/: ]{1,80}[#>]\s?$")]
+    private static partial Regex GenericPromptRegex();
+
+    [GeneratedRegex(@"(--\s?More\s?--|More: <space>)", RegexOptions.IgnoreCase)]
+    private static partial Regex MoreRegex();
+
+    [GeneratedRegex(@"\((yes/no)\)\s*\??\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex YesNoRegex();
+
+    [GeneratedRegex(@"(\(y/n\)|\[y/n\])(\[[yn]\])?\s*[?:]?\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex ConfirmRegex();
+
+    [GeneratedRegex(@"(User ?Name|Login|Username)\s*:\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex UserPromptRegex();
+
+    [GeneratedRegex(@"Password\s*:\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex PasswordPromptRegex();
+
+    [GeneratedRegex(@"Press 'a' to accept", RegexOptions.IgnoreCase)]
+    private static partial Regex AcceptBannerRegex();
+
+    private readonly SwitchEntry _entry;
+    private readonly TypeProfile _profile;
+    private readonly string _host;
+    private readonly int _port;
+    private SshClient? _client;
+    private ShellStream? _shell;
+
+    private readonly StringBuilder _screen = new();
+    private readonly object _lock = new();
+    private readonly SemaphoreSlim _signal = new(0);
+    private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
+    private DateTime _lastDataUtc = DateTime.UtcNow;
+    private volatile bool _closed;
+    private Regex _prompt = GenericPromptRegex();
+    private EscState _esc = EscState.None;
+
+    private enum EscState { None, Esc, Csi, Charset, Osc }
+
+    private SshSession(SwitchEntry entry, TypeProfile profile)
+    {
+        _entry = entry;
+        _profile = profile;
+        _host = entry.Host;
+        _port = entry.Port;
+    }
+
+    public bool IsClosed => _closed || _client is not { IsConnected: true };
+
+    /// <summary>Connects, logs in (including the CBS in-shell "User Name:" login) and waits for the CLI prompt.</summary>
+    public static async Task<SshSession> OpenAsync(SwitchEntry entry, TypeProfile profile, CancellationToken ct)
+    {
+        var s = new SshSession(entry, profile);
+        try
+        {
+            await s.ConnectAsync(ct);
+            return s;
+        }
+        catch
+        {
+            s.Dispose();
+            throw;
+        }
+    }
+
+    private async Task ConnectAsync(CancellationToken ct)
+    {
+        var kbd = new KeyboardInteractiveAuthenticationMethod(_profile.Username);
+        kbd.AuthenticationPrompt += (_, e) =>
+        {
+            foreach (var p in e.Prompts) p.Response = _profile.Password;
+        };
+        var info = new ConnectionInfo(_host, _port, _profile.Username,
+            new PasswordAuthenticationMethod(_profile.Username, _profile.Password), kbd)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
+
+        _entry.Info($"Connecting to {_host}:{_port} as '{_profile.Username}'");
+        _client = new SshClient(info) { KeepAliveInterval = TimeSpan.FromSeconds(20) };
+        _client.HostKeyReceived += (_, e) =>
+        {
+            e.CanTrust = true; // switches normally have self-generated keys; fingerprint is logged instead
+            var fp = $"{e.HostKeyName} SHA256:{e.FingerPrintSHA256}";
+            _entry.Info($"Host key {fp}");
+            SwitchEntry.Ui(() => _entry.SshHostKey = fp);
+        };
+        _client.ErrorOccurred += (_, e) =>
+        {
+            _entry.Info($"SSH error: {e.Exception.Message}");
+            MarkClosed();
+        };
+
+        try
+        {
+            await _client.ConnectAsync(ct);
+        }
+        catch (SshAuthenticationException ex)
+        {
+            throw new LoginFailedException($"SSH authentication failed: {ex.Message}");
+        }
+        var serverVersion = _client.ConnectionInfo.ServerVersion ?? "";
+        _entry.Info($"SSH connected ({serverVersion})");
+        SwitchEntry.Ui(() =>
+        {
+            _entry.SshConnected = true;
+            _entry.SshServerVersion = serverVersion;
+            _entry.SshUser = _profile.Username;
+        });
+
+        _shell = _client.CreateShellStream("vt100", 250, 60, 0, 0, 1 << 16);
+        _shell.Closed += (_, _) => MarkClosed();
+        _ = Task.Run(ReadLoop);
+
+        // Scan from the very start of the session; press Enter if nothing shows up for a few seconds.
+        const int start = 0;
+        var r = await WaitCoreAsync(start, TimeSpan.FromSeconds(45), login: true, probeWhenSilent: false, ct, pokeAfter: TimeSpan.FromSeconds(4));
+        if (r == WaitResult.Disconnected)
+            throw new LoginFailedException("Connection closed during login (wrong credentials?)");
+        if (r == WaitResult.Timeout)
+            throw new InvalidOperationException("No CLI prompt after login");
+
+        // Lock the prompt regex to this device's hostname so command output can't be mistaken for a prompt.
+        var promptLine = LastLine(TextFrom(start));
+        var m = Regex.Match(promptLine, @"^([^\s#>(]+)");
+        if (m.Success)
+            _prompt = new Regex("^" + Regex.Escape(m.Groups[1].Value) + @"[^\n]{0,60}?[#>]\s?$");
+        _entry.Info($"Logged in, prompt '{promptLine.Trim()}'");
+    }
+
+    // ---------------- reading ----------------
+
+    private void ReadLoop()
+    {
+        var buf = new byte[16384];
+        var chars = new char[16384 + 16];
+        try
+        {
+            while (_shell is { } shell)
+            {
+                int n = shell.Read(buf, 0, buf.Length);
+                if (n <= 0) break;
+                int cn = _decoder.GetChars(buf, 0, n, chars, 0);
+                var cleaned = Clean(chars.AsSpan(0, cn));
+                if (cleaned.Length > 0)
+                {
+                    lock (_lock)
+                    {
+                        foreach (var c in cleaned)
+                        {
+                            if (c == '\b')
+                            {
+                                if (_screen.Length > 0 && _screen[^1] != '\n') _screen.Length--;
+                            }
+                            else _screen.Append(c);
+                        }
+                        _lastDataUtc = DateTime.UtcNow;
+                    }
+                    _entry.AppendTerminal(cleaned);
+                }
+                _signal.Release();
+            }
+        }
+        catch
+        {
+            // fall through: treat as closed
+        }
+        MarkClosed();
+    }
+
+    /// <summary>Strips ANSI/VT100 escape sequences and control characters (keeps \n, \t, \b).</summary>
+    private string Clean(ReadOnlySpan<char> input)
+    {
+        var sb = new StringBuilder(input.Length);
+        foreach (var c in input)
+        {
+            switch (_esc)
+            {
+                case EscState.Esc:
+                    _esc = c switch
+                    {
+                        '[' => EscState.Csi,
+                        '(' or ')' or '#' => EscState.Charset,
+                        ']' => EscState.Osc,
+                        _ => EscState.None,
+                    };
+                    continue;
+                case EscState.Csi:
+                    if (c >= '@' && c <= '~') _esc = EscState.None;
+                    continue;
+                case EscState.Charset:
+                    _esc = EscState.None;
+                    continue;
+                case EscState.Osc:
+                    if (c == '\a' || c == '\x1b') _esc = EscState.None;
+                    continue;
+            }
+
+            if (c == '\x1b') { _esc = EscState.Esc; continue; }
+            if (c == '\n' || c == '\t' || c == '\b' || c >= ' ') sb.Append(c);
+            // everything else (\r, \0, BEL, ...) is dropped
+        }
+        return sb.ToString();
+    }
+
+    private void MarkClosed()
+    {
+        if (_closed) return;
+        _closed = true;
+        _signal.Release();
+        SwitchEntry.Ui(() => _entry.SshConnected = false);
+    }
+
+    public int Length
+    {
+        get { lock (_lock) return _screen.Length; }
+    }
+
+    public string TextFrom(int start)
+    {
+        lock (_lock)
+        {
+            start = Math.Min(start, _screen.Length);
+            return _screen.ToString(start, _screen.Length - start);
+        }
+    }
+
+    private static string LastLine(string text)
+    {
+        int i = text.LastIndexOf('\n');
+        return i < 0 ? text : text[(i + 1)..];
+    }
+
+    // ---------------- writing / waiting ----------------
+
+    private void Write(string text)
+    {
+        if (_shell is null || _closed) throw new InvalidOperationException("SSH session is closed");
+        _shell.Write(text);
+    }
+
+    /// <summary>Sends a command line and returns the transcript position to wait from.</summary>
+    public int Send(string command)
+    {
+        int start = Length;
+        Write(command + "\r");
+        return start;
+    }
+
+    /// <summary>Runs a command and returns its output (without the echo and the trailing prompt).</summary>
+    public async Task<string> RunAsync(string command, TimeSpan timeout, CancellationToken ct)
+    {
+        int start = Send(command);
+        var r = await WaitAsync(start, timeout, probeWhenSilent: false, ct);
+        if (r == WaitResult.Disconnected) throw new InvalidOperationException($"Connection lost while running '{command}'");
+        if (r == WaitResult.Timeout) throw new TimeoutException($"Timed out after {timeout.TotalSeconds:0}s waiting for '{command}'");
+        return StripEchoAndPrompt(TextFrom(start));
+    }
+
+    private static string StripEchoAndPrompt(string text)
+    {
+        var lines = text.Split('\n').ToList();
+        if (lines.Count > 0) lines.RemoveAt(0);
+        if (lines.Count > 0) lines.RemoveAt(lines.Count - 1);
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// Waits until the prompt reappears after <paramref name="start"/>, the connection closes, or the timeout hits.
+    /// With <paramref name="probeWhenSilent"/>, long silences are checked with TCP connects to the SSH port,
+    /// so a switch that rebooted without closing the TCP session is still detected.
+    /// </summary>
+    public Task<WaitResult> WaitAsync(int start, TimeSpan timeout, bool probeWhenSilent, CancellationToken ct)
+        => WaitCoreAsync(start, timeout, login: false, probeWhenSilent, ct, pokeAfter: null);
+
+    private async Task<WaitResult> WaitCoreAsync(int start, TimeSpan timeout, bool login, bool probeWhenSilent,
+        CancellationToken ct, TimeSpan? pokeAfter)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        var began = DateTime.UtcNow;
+        int scanFrom = start;
+        int userAnswers = 0, passAnswers = 0;
+        bool poked = false;
+        var lastProbe = DateTime.UtcNow;
+        int failedProbes = 0;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            string tail;
+            DateTime lastData;
+            int len;
+            lock (_lock)
+            {
+                len = _screen.Length;
+                scanFrom = Math.Min(scanFrom, len);
+                tail = _screen.ToString(scanFrom, len - scanFrom);
+                lastData = _lastDataUtc;
+            }
+            var now = DateTime.UtcNow;
+            bool idle = now - lastData >= IdleBeforeMatch;
+            var line = LastLine(tail);
+
+            if (line.Length > 0 && !_closed)
+            {
+                if (MoreRegex().IsMatch(line))
+                {
+                    Write(" ");
+                    scanFrom = len;
+                    lock (_lock) _lastDataUtc = DateTime.UtcNow;
+                    continue;
+                }
+                if (idle && YesNoRegex().IsMatch(line))
+                {
+                    _entry.Info("Answering 'yes' to confirmation");
+                    Write("yes\r");
+                    scanFrom = len;
+                    continue;
+                }
+                if (idle && ConfirmRegex().IsMatch(line))
+                {
+                    _entry.Info($"Answering '{_profile.ConfirmResponse}' to confirmation");
+                    Write(_profile.ConfirmResponse);
+                    scanFrom = len;
+                    continue;
+                }
+                if (login && idle)
+                {
+                    if (UserPromptRegex().IsMatch(line))
+                    {
+                        if (++userAnswers > 2) throw new LoginFailedException("Login rejected (asked for user name again)");
+                        Write(_profile.Username + "\r");
+                        scanFrom = len;
+                        continue;
+                    }
+                    if (PasswordPromptRegex().IsMatch(line))
+                    {
+                        if (++passAnswers > 2) throw new LoginFailedException("Login rejected (asked for password again)");
+                        Write(_profile.Password + "\r");
+                        scanFrom = len;
+                        continue;
+                    }
+                    if (AcceptBannerRegex().IsMatch(tail))
+                    {
+                        _entry.Info("Accepting login banner");
+                        Write("a");
+                        scanFrom = len;
+                        continue;
+                    }
+                }
+                if (idle && _prompt.IsMatch(line))
+                    return WaitResult.Prompt;
+            }
+
+            if (_closed) return WaitResult.Disconnected;
+            if (now >= deadline) return WaitResult.Timeout;
+
+            if (pokeAfter is { } p && !poked && now - began >= p && now - lastData >= p)
+            {
+                poked = true;
+                Write("\r");
+            }
+
+            if (probeWhenSilent && now - lastData > TimeSpan.FromSeconds(45) && now - lastProbe > TimeSpan.FromSeconds(30))
+            {
+                lastProbe = now;
+                if (await TcpProbeAsync(_host, _port, ct)) failedProbes = 0;
+                else if (++failedProbes >= 2)
+                {
+                    _entry.Info("SSH port no longer answering; assuming the switch is rebooting");
+                    return WaitResult.Disconnected;
+                }
+            }
+
+            await _signal.WaitAsync(TimeSpan.FromMilliseconds(250), ct);
+        }
+    }
+
+    public static async Task<bool> TcpProbeAsync(string host, int port, CancellationToken ct)
+    {
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            await tcp.ConnectAsync(host, port, cts.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _closed = true;
+        try { _shell?.Dispose(); } catch { /* ignore */ }
+        try { if (_client?.IsConnected == true) _client.Disconnect(); } catch { /* ignore */ }
+        try { _client?.Dispose(); } catch { /* ignore */ }
+        _shell = null;
+        _client = null;
+        SwitchEntry.Ui(() => _entry.SshConnected = false);
+    }
+}

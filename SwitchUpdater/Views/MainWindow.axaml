@@ -1,0 +1,255 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SwitchUpdater.ViewModels"
+        xmlns:m="using:SwitchUpdater.Models"
+        xmlns:v="using:SwitchUpdater.Views"
+        x:Class="SwitchUpdater.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Switch Updater" Width="1400" Height="850" MinWidth="900" MinHeight="500">
+
+  <Window.Styles>
+    <Style Selector="TextBlock.h">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="0,12,0,6" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Margin" Value="0,0,12,0" />
+    </Style>
+    <Style Selector="TextBlock.key">
+      <Setter Property="Opacity" Value="0.65" />
+      <Setter Property="Margin" Value="0,1,12,1" />
+    </Style>
+    <Style Selector="TextBlock.val">
+      <Setter Property="Margin" Value="0,1,0,1" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.col">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Opacity" Value="0.75" />
+    </Style>
+    <Style Selector="StackPanel.toolbar > Button">
+      <Setter Property="Margin" Value="0,0,6,0" />
+    </Style>
+    <Style Selector="TextBox.mono">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+  </Window.Styles>
+
+  <TabControl Padding="8,4,8,8">
+
+    <!-- ============================== RUN ============================== -->
+    <TabItem Header="Run">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Classes="toolbar" Margin="0,0,0,8" Spacing="0">
+          <Button Content="Start" Command="{Binding StartCommand}" Classes="accent" />
+          <Button Content="Stop after running" Command="{Binding StopAfterCurrentCommand}"
+                  ToolTip.Tip="Let switches that are in progress finish, start no new ones" />
+          <Button Content="Abort now" Command="{Binding AbortCommand}"
+                  ToolTip.Tip="Disconnect immediately. Avoid during a firmware write!" />
+          <Button Content="Retry failed" Command="{Binding RetryFailedCommand}" />
+          <Button Content="Reset all" Command="{Binding ResetAllCommand}" />
+          <Border Width="1" Background="Gray" Opacity="0.4" Margin="8,4" />
+          <TextBlock Classes="label" Text="Subnets at a time" Margin="4,0,8,0" />
+          <NumericUpDown Value="{Binding Settings.MaxConcurrentSubnets}" Minimum="1" Maximum="64" Increment="1"
+                         FormatString="0" Width="120" IsEnabled="{Binding IsIdle}" />
+          <Border Width="1" Background="Gray" Opacity="0.4" Margin="8,4" />
+          <CheckBox Content="Backup" IsChecked="{Binding Settings.DoBackup}" IsEnabled="{Binding IsIdle}" Margin="0,0,8,0" />
+          <CheckBox Content="Pre-cmds" IsChecked="{Binding Settings.DoPreCommands}" IsEnabled="{Binding IsIdle}" Margin="0,0,8,0" />
+          <CheckBox Content="Upgrade" IsChecked="{Binding Settings.DoUpgrade}" IsEnabled="{Binding IsIdle}" Margin="0,0,8,0" />
+          <CheckBox Content="Post-cmds" IsChecked="{Binding Settings.DoPostCommands}" IsEnabled="{Binding IsIdle}" Margin="0,0,8,0" />
+          <Border Width="1" Background="Gray" Opacity="0.4" Margin="8,4" />
+          <Button Content="Open logs" Click="OpenLogs_Click" />
+        </StackPanel>
+
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding StatusText}" Margin="2,8,0,0" Opacity="0.8" />
+
+        <Grid ColumnDefinitions="3*,6,2*">
+          <!-- switch list -->
+          <Border Grid.Column="0" BorderBrush="Gray" BorderThickness="1" CornerRadius="4" Padding="0">
+            <DockPanel>
+              <Grid DockPanel.Dock="Top" Margin="12,6,12,6"
+                    ColumnDefinitions="88,130,118,86,108,104,104,52,*">
+                <TextBlock Grid.Column="0" Classes="col" Text="Status" />
+                <TextBlock Grid.Column="1" Classes="col" Text="Name" />
+                <TextBlock Grid.Column="2" Classes="col" Text="Host" />
+                <TextBlock Grid.Column="3" Classes="col" Text="Type" />
+                <TextBlock Grid.Column="4" Classes="col" Text="Subnet" />
+                <TextBlock Grid.Column="5" Classes="col" Text="Version before" />
+                <TextBlock Grid.Column="6" Classes="col" Text="Version after" />
+                <TextBlock Grid.Column="7" Classes="col" Text="Time" />
+                <TextBlock Grid.Column="8" Classes="col" Text="Step / result" TextTrimming="CharacterEllipsis" />
+              </Grid>
+              <ListBox ItemsSource="{Binding Switches}" SelectedItem="{Binding SelectedSwitch}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="m:SwitchEntry">
+                    <Grid ColumnDefinitions="88,130,118,86,108,104,104,52,*">
+                      <Border Grid.Column="0" CornerRadius="3" Padding="6,1" HorizontalAlignment="Left"
+                              Background="{Binding Status, Converter={x:Static v:StatusBrushConverter.Instance}}">
+                        <TextBlock Text="{Binding Status}" Foreground="White" FontSize="12" />
+                      </Border>
+                      <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
+                      <TextBlock Grid.Column="2" Text="{Binding HostText}" TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
+                      <TextBlock Grid.Column="3" Text="{Binding TypeText}" />
+                      <TextBlock Grid.Column="4" Text="{Binding Subnet}" TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
+                      <TextBlock Grid.Column="5" Text="{Binding VersionBefore}" TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
+                      <TextBlock Grid.Column="6" Text="{Binding VersionAfter}" TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
+                      <TextBlock Grid.Column="7" Text="{Binding Elapsed}" />
+                      <TextBlock Grid.Column="8" Text="{Binding Step}" TextTrimming="CharacterEllipsis"
+                                 ToolTip.Tip="{Binding Step}" />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
+
+          <GridSplitter Grid.Column="1" ResizeDirection="Columns" Background="Transparent" />
+
+          <!-- detail pane -->
+          <Border Grid.Column="2" BorderBrush="Gray" BorderThickness="1" CornerRadius="4" Padding="10">
+            <Panel>
+              <TextBlock Text="Select a switch to see its SSH session." Opacity="0.6"
+                         IsVisible="{Binding SelectedSwitch, Converter={x:Static ObjectConverters.IsNull}}" />
+              <DockPanel DataContext="{Binding SelectedSwitch}" x:DataType="m:SwitchEntry"
+                         IsVisible="{Binding $parent[Window].((vm:MainViewModel)DataContext).SelectedSwitch, Converter={x:Static ObjectConverters.IsNotNull}}">
+                <StackPanel DockPanel.Dock="Top" Spacing="2">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" />
+                    <Border CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
+                            Background="{Binding Status, Converter={x:Static v:StatusBrushConverter.Instance}}">
+                      <TextBlock Text="{Binding Status}" Foreground="White" FontSize="12" />
+                    </Border>
+                  </StackPanel>
+                  <TextBlock Text="{Binding Step}" TextWrapping="Wrap" Margin="0,2,0,8" />
+                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                    <TextBlock Grid.Row="0" Classes="key" Text="Host" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Classes="val" Text="{Binding HostText}" />
+                    <TextBlock Grid.Row="1" Classes="key" Text="Expected type" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="val" Text="{Binding TypeText}" />
+                    <TextBlock Grid.Row="2" Classes="key" Text="Detected model" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Classes="val" Text="{Binding Model}" />
+                    <TextBlock Grid.Row="3" Classes="key" Text="SSH" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Classes="val"
+                               Text="{Binding SshConnected, Converter={x:Static v:ConnectedTextConverter.Instance}}" />
+                    <TextBlock Grid.Row="4" Classes="key" Text="SSH user" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Classes="val" Text="{Binding SshUser}" />
+                    <TextBlock Grid.Row="5" Classes="key" Text="SSH server" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" Classes="val" Text="{Binding SshServerVersion}" />
+                    <TextBlock Grid.Row="6" Classes="key" Text="Host key" />
+                    <SelectableTextBlock Grid.Row="6" Grid.Column="1" Classes="val" Text="{Binding SshHostKey}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="7" Classes="key" Text="Subnet" />
+                    <TextBlock Grid.Row="7" Grid.Column="1" Classes="val" Text="{Binding Subnet}" />
+                    <TextBlock Grid.Row="8" Classes="key" Text="Version" />
+                    <TextBlock Grid.Row="8" Grid.Column="1" Classes="val">
+                      <Run Text="{Binding VersionBefore}" /><Run Text="  →  " /><Run Text="{Binding VersionAfter}" />
+                    </TextBlock>
+                    <TextBlock Grid.Row="9" Classes="key" Text="Firmware file" />
+                    <TextBlock Grid.Row="9" Grid.Column="1" Classes="val" Text="{Binding FirmwareUsed}" />
+                    <TextBlock Grid.Row="10" Classes="key" Text="Backup file" />
+                    <TextBlock Grid.Row="10" Grid.Column="1" Classes="val" Text="{Binding BackupFile}" />
+                  </Grid>
+                  <DockPanel Margin="0,10,0,4">
+                    <CheckBox x:Name="FollowCheck" DockPanel.Dock="Right" Content="Follow output" IsChecked="True" />
+                    <TextBlock Text="SSH session" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  </DockPanel>
+                </StackPanel>
+                <TextBox x:Name="LogBox" Classes="mono" Text="{Binding LogText, Mode=OneWay}" IsReadOnly="True"
+                         AcceptsReturn="True" TextWrapping="NoWrap"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto" />
+              </DockPanel>
+            </Panel>
+          </Border>
+        </Grid>
+      </DockPanel>
+    </TabItem>
+
+    <!-- ============================== LIST ============================== -->
+    <TabItem Header="Switch list">
+      <DockPanel IsEnabled="{Binding IsIdle}">
+        <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
+          <TextBlock TextWrapping="Wrap">
+            One switch per line: <Bold>host[:port], type, name, firmware file, subnet</Bold>. Only host and type are required.
+            Type is <Bold>fortiswitch</Bold> or <Bold>cbs</Bold>. Separate fields with commas, semicolons or tabs.
+            Lines starting with # are ignored. Leave the subnet empty to work it out from the IP and the prefix length on the Settings tab.
+          </TextBlock>
+          <StackPanel Orientation="Horizontal" Classes="toolbar">
+            <Button Content="Apply list" Command="{Binding ApplyListCommand}" Classes="accent" />
+            <Button Content="Load from file…" Click="LoadFile_Click" />
+          </StackPanel>
+        </StackPanel>
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding ListErrors}" TextWrapping="Wrap" Margin="0,8,0,0" />
+        <TextBox Classes="mono" Text="{Binding Settings.SwitchListText}" AcceptsReturn="True" TextWrapping="NoWrap"
+                 ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+      </DockPanel>
+    </TabItem>
+
+    <!-- ============================== SETTINGS ============================== -->
+    <TabItem Header="Settings">
+      <ScrollViewer IsEnabled="{Binding IsIdle}">
+        <StackPanel MaxWidth="760" HorizontalAlignment="Left" Margin="0,0,16,16">
+          <TextBlock Classes="h" Text="General" />
+          <Grid ColumnDefinitions="330,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" >
+            <Grid.Styles>
+              <Style Selector="Grid > :is(Control)">
+                <Setter Property="Margin" Value="0,3" />
+              </Style>
+            </Grid.Styles>
+            <TextBlock Grid.Row="0" Classes="label" Text="TFTP server IP" />
+            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Settings.TftpServer}" PlaceholderText="e.g. 10.0.0.5" />
+            <TextBlock Grid.Row="1" Classes="label" Text="Subnets at a time" />
+            <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding Settings.MaxConcurrentSubnets}" Minimum="1" Maximum="64" FormatString="0" HorizontalAlignment="Left" Width="160" />
+            <TextBlock Grid.Row="2" Classes="label" Text="Subnet prefix length (when not in list)" />
+            <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding Settings.SubnetPrefixLength}" Minimum="8" Maximum="32" FormatString="0" HorizontalAlignment="Left" Width="160" />
+            <TextBlock Grid.Row="3" Classes="label" Text="Command timeout (seconds)" />
+            <NumericUpDown Grid.Row="3" Grid.Column="1" Value="{Binding Settings.CommandTimeoutSeconds}" Minimum="10" Maximum="3600" FormatString="0" HorizontalAlignment="Left" Width="160" />
+            <TextBlock Grid.Row="4" Classes="label" Text="Firmware download/upgrade timeout (minutes)" />
+            <NumericUpDown Grid.Row="4" Grid.Column="1" Value="{Binding Settings.UpgradeTimeoutMinutes}" Minimum="1" Maximum="240" FormatString="0" HorizontalAlignment="Left" Width="160" />
+            <TextBlock Grid.Row="5" Classes="label" Text="Wait after reboot before polling (seconds)" />
+            <NumericUpDown Grid.Row="5" Grid.Column="1" Value="{Binding Settings.RebootInitialWaitSeconds}" Minimum="0" Maximum="3600" FormatString="0" HorizontalAlignment="Left" Width="160" />
+            <TextBlock Grid.Row="6" Classes="label" Text="Reboot timeout (minutes)" />
+            <NumericUpDown Grid.Row="6" Grid.Column="1" Value="{Binding Settings.RebootTimeoutMinutes}" Minimum="1" Maximum="240" FormatString="0" HorizontalAlignment="Left" Width="160" />
+            <TextBlock Grid.Row="7" Classes="label" Text="Log folder" />
+            <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding Settings.LogFolder}" />
+          </Grid>
+
+          <TextBlock Classes="h" Text="Steps" />
+          <CheckBox Content="Back up the configuration to TFTP" IsChecked="{Binding Settings.DoBackup}" />
+          <CheckBox Content="Run pre-update commands" IsChecked="{Binding Settings.DoPreCommands}" />
+          <CheckBox Content="Abort the switch if a pre-update command reports an error" IsChecked="{Binding Settings.AbortOnPreCommandError}" Margin="24,0,0,0" />
+          <CheckBox Content="Upgrade firmware" IsChecked="{Binding Settings.DoUpgrade}" />
+          <CheckBox Content="Skip the upgrade if the switch already runs the target version" IsChecked="{Binding Settings.SkipIfOnTargetVersion}" Margin="24,0,0,0" />
+          <CheckBox Content="Run post-update commands" IsChecked="{Binding Settings.DoPostCommands}" />
+
+          <TextBlock Classes="h" Text="Notes" />
+          <TextBlock TextWrapping="Wrap" Opacity="0.8">
+            Passwords are kept in memory only and must be entered each time the program starts.
+            SSH host keys are accepted automatically; each switch's fingerprint is shown in its session pane and log.
+            Settings are saved to <Run Text="{x:Static m:AppSettings.SettingsPath}" />.
+          </TextBlock>
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+
+    <TabItem Header="FortiSwitch">
+      <ScrollViewer IsEnabled="{Binding IsIdle}">
+        <StackPanel MaxWidth="900" HorizontalAlignment="Left" Margin="0,0,16,16">
+          <v:ProfileView DataContext="{Binding Settings.FortiSwitch}" />
+          <Button Content="Restore default commands and patterns" Command="{Binding RestoreFortiDefaultsCommand}" Margin="0,12,0,0" />
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+
+    <TabItem Header="Cisco CBS">
+      <ScrollViewer IsEnabled="{Binding IsIdle}">
+        <StackPanel MaxWidth="900" HorizontalAlignment="Left" Margin="0,0,16,16">
+          <v:ProfileView DataContext="{Binding Settings.CiscoCbs}" />
+          <Button Content="Restore default commands and patterns" Command="{Binding RestoreCbsDefaultsCommand}" Margin="0,12,0,0" />
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+  </TabControl>
+</Window>
