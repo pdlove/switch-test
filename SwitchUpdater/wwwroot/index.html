@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Switch Updater</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Switch Updater</div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="run" class="active">Run</button>
+    <button data-tab="list">Switch list</button>
+    <button data-tab="settings">Settings</button>
+    <button data-tab="forti">FortiSwitch</button>
+    <button data-tab="cbs">Cisco CBS</button>
+  </nav>
+  <div class="topbar-right">
+    <span id="tftpBadge" class="badge">TFTP</span>
+    <span id="connBadge" class="badge">connecting…</span>
+    <button id="logoutBtn" class="link" hidden>Log out</button>
+  </div>
+</header>
+
+<main>
+  <!-- ================= RUN ================= -->
+  <section id="tab-run" class="tab active">
+    <div class="toolbar">
+      <button id="startBtn" class="primary">Start</button>
+      <button id="stopBtn" title="Let switches in progress finish, start no new ones">Stop after running</button>
+      <button id="abortBtn" class="danger" title="Disconnect immediately. Avoid while firmware is being written!">Abort now</button>
+      <span class="sep"></span>
+      <button id="retryBtn">Retry failed</button>
+      <button id="resetBtn">Reset all</button>
+      <span class="sep"></span>
+      <label class="inline">Subnets at a time <input id="subnetsInput" type="number" min="1" max="256"></label>
+      <span class="sep"></span>
+      <label class="inline"><input type="checkbox" data-quick="doBackup"> Backup</label>
+      <label class="inline"><input type="checkbox" data-quick="doPreCommands"> Pre-cmds</label>
+      <label class="inline"><input type="checkbox" data-quick="doUpgrade"> Upgrade</label>
+      <label class="inline"><input type="checkbox" data-quick="doPostCommands"> Post-cmds</label>
+    </div>
+    <div id="summary" class="summary"></div>
+
+    <div class="split">
+      <div class="left">
+        <div class="card table-card">
+          <table class="grid" id="switchTable">
+            <thead>
+              <tr>
+                <th>Status</th><th>Name</th><th>Host</th><th>Type</th><th>Subnet</th>
+                <th class="stage-col">Stage</th><th>Before</th><th>After</th><th>Time</th><th>Message</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <div id="emptyList" class="empty" hidden>No switches. Add them on the <a href="#" data-goto="list">Switch list</a> tab.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">TFTP transfers</div>
+          <table class="grid compact" id="transferTable">
+            <thead><tr><th>Switch</th><th>Client</th><th>Direction</th><th>File</th><th class="stage-col">Progress</th><th>State</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div id="noTransfers" class="empty">No transfers yet.</div>
+        </div>
+      </div>
+
+      <aside class="card detail" id="detail">
+        <div id="detailEmpty" class="empty">Select a switch to see its SSH session.</div>
+        <div id="detailBody" hidden>
+          <div class="detail-head">
+            <h2 id="dName"></h2>
+            <span id="dStatus" class="pill"></span>
+          </div>
+          <div id="dStage" class="detail-stage"></div>
+          <div id="dProgress"></div>
+          <div id="dMessage" class="detail-msg"></div>
+          <dl class="kv">
+            <dt>Host</dt><dd id="dHost"></dd>
+            <dt>Hostname</dt><dd id="dHostname"></dd>
+            <dt>Expected type</dt><dd id="dType"></dd>
+            <dt>Detected model</dt><dd id="dModel"></dd>
+            <dt>SSH</dt><dd id="dSsh"></dd>
+            <dt>SSH user</dt><dd id="dUser"></dd>
+            <dt>SSH server</dt><dd id="dServer"></dd>
+            <dt>Host key</dt><dd id="dKey" class="mono small"></dd>
+            <dt>Subnet</dt><dd id="dSubnet"></dd>
+            <dt>Version</dt><dd id="dVersion"></dd>
+            <dt>Firmware file</dt><dd id="dFirmware" class="mono small"></dd>
+            <dt>Backup file</dt><dd id="dBackup" class="mono small"></dd>
+          </dl>
+          <div class="log-head">
+            <strong>SSH session</strong>
+            <label class="inline"><input type="checkbox" id="followLog" checked> Follow output</label>
+          </div>
+          <pre id="log" class="log"><span id="logCommitted"></span><span id="logPartial"></span></pre>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ================= LIST ================= -->
+  <section id="tab-list" class="tab">
+    <fieldset class="lockable">
+      <p class="help">
+        One switch per line: <b>host[:port], type, name, firmware file, subnet</b>. Only host and type are required.
+        Type is <b>fortiswitch</b> or <b>cbs</b>. Separate fields with commas, semicolons or tabs; lines starting with # are ignored.
+        Without a name, the switch's hostname is used. Without a subnet, it is worked out from the IP and the prefix length on the Settings tab.
+      </p>
+      <div class="toolbar">
+        <button id="applyListBtn" class="primary">Apply list</button>
+        <label class="button">Load from file… <input type="file" id="listFile" accept=".csv,.txt,text/plain" hidden></label>
+      </div>
+      <textarea id="listText" class="mono big" spellcheck="false"></textarea>
+      <pre id="listErrors" class="help"></pre>
+    </fieldset>
+  </section>
+
+  <!-- ================= SETTINGS ================= -->
+  <section id="tab-settings" class="tab">
+    <fieldset class="lockable">
+      <div id="generalForm" class="form"></div>
+      <div class="toolbar"><button class="primary save-settings">Save settings</button></div>
+    </fieldset>
+  </section>
+
+  <section id="tab-forti" class="tab">
+    <fieldset class="lockable" id="profile-fortiSwitch"></fieldset>
+  </section>
+  <section id="tab-cbs" class="tab">
+    <fieldset class="lockable" id="profile-ciscoCbs"></fieldset>
+  </section>
+</main>
+
+<dialog id="pwDialog">
+  <form method="dialog" id="pwForm">
+    <h3>Switch credentials</h3>
+    <p class="help">Enter the SSH credentials for this run. Passwords are kept in memory only and are never saved.</p>
+    <div id="pwFields"></div>
+    <p id="pwError" class="error" hidden>Every password is required.</p>
+    <div class="toolbar right">
+      <button type="button" id="pwCancel">Cancel</button>
+      <button type="submit" class="primary">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<datalist id="firmwareFiles"></datalist>
+<div id="toast" class="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

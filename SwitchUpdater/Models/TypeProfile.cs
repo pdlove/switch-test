@@ -1,4 +1,4 @@
-using CommunityToolkit.Mvvm.ComponentModel;
+using System.Text.Json.Serialization;
 
 namespace SwitchUpdater.Models;
 
@@ -7,55 +7,55 @@ namespace SwitchUpdater.Models;
 /// Multi-line command fields run one command per line. Lines starting with '#' are ignored.
 /// Placeholders: {tftp} {firmware} {backupfile} {name} {host} {date} {time} {type}
 /// </summary>
-public sealed partial class TypeProfile : ObservableObject
+public sealed class TypeProfile
 {
-    [ObservableProperty] private string _username = "admin";
+    public string Username { get; set; } = "admin";
 
     /// <summary>Never written to disk.</summary>
-    [ObservableProperty]
-    [property: NotPersisted]
-    private string _password = "";
+    [NotPersisted]
+    [JsonIgnore]
+    public string Password { get; set; } = "";
 
-    [ObservableProperty] private int _port = 22;
+    public int Port { get; set; } = 22;
 
     /// <summary>Default firmware file name on the TFTP server (can be overridden per switch).</summary>
-    [ObservableProperty] private string _firmwareFile = "";
+    public string FirmwareFile { get; set; } = "";
 
     /// <summary>If set, the version reported after the update must contain this text.
     /// Also used to skip switches that already run it.</summary>
-    [ObservableProperty] private string _targetVersion = "";
+    public string TargetVersion { get; set; } = "";
 
-    [ObservableProperty] private string _backupFileName = "{hostname}_{date}_{time}.cfg";
+    public string BackupFileName { get; set; } = "{hostname}_{date}_{time}.cfg";
 
     /// <summary>Run once after every login (e.g. disable paging).</summary>
-    [ObservableProperty] private string _sessionInitCommands = "";
+    public string SessionInitCommands { get; set; } = "";
 
-    [ObservableProperty] private string _identifyCommand = "";
+    public string IdentifyCommand { get; set; } = "";
     /// <summary>Regex that must match the identify output for the switch to be accepted as this type.
     /// The first capture group (if any) is shown as the model.</summary>
-    [ObservableProperty] private string _identifyPattern = "";
+    public string IdentifyPattern { get; set; } = "";
 
     /// <summary>Regex whose first capture group is the hostname, applied to the identify output.
     /// Falls back to the CLI prompt when it doesn't match.</summary>
-    [ObservableProperty] private string _hostnamePattern = DefaultHostnamePattern;
+    public string HostnamePattern { get; set; } = DefaultHostnamePattern;
 
     public const string DefaultHostnamePattern = @"(?im)^\s*(?:Hostname|System Name)\s*:\s*(\S+)";
 
-    [ObservableProperty] private string _versionCommand = "";
+    public string VersionCommand { get; set; } = "";
     /// <summary>Regex whose first capture group is the firmware version.</summary>
-    [ObservableProperty] private string _versionPattern = "";
+    public string VersionPattern { get; set; } = "";
 
-    [ObservableProperty] private string _backupCommands = "";
-    [ObservableProperty] private string _preUpdateCommands = "";
+    public string BackupCommands { get; set; } = "";
+    public string PreUpdateCommands { get; set; } = "";
     /// <summary>The last command is expected to make the switch reboot.</summary>
-    [ObservableProperty] private string _upgradeCommands = "";
-    [ObservableProperty] private string _postUpdateCommands = "";
+    public string UpgradeCommands { get; set; } = "";
+    public string PostUpdateCommands { get; set; } = "";
 
     /// <summary>Output of backup/pre/upgrade/post commands matching this regex counts as an error.</summary>
-    [ObservableProperty] private string _errorPattern = "";
+    public string ErrorPattern { get; set; } = "";
 
     /// <summary>Sent (without Enter) when the switch asks a (y/n) question.</summary>
-    [ObservableProperty] private string _confirmResponse = "y";
+    public string ConfirmResponse { get; set; } = "y";
 
     public static TypeProfile DefaultFortiSwitch() => new()
     {

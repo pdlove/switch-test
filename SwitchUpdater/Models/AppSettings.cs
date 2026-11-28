@@ -1,31 +1,38 @@
-using CommunityToolkit.Mvvm.ComponentModel;
-
 namespace SwitchUpdater.Models;
 
-public sealed partial class AppSettings : ObservableObject
+public sealed class AppSettings
 {
-    [ObservableProperty] private string _tftpServer = "";
-    [ObservableProperty] private int _maxConcurrentSubnets = 4;
+    /// <summary>Address switches use to reach the TFTP server. Empty = this server's address on the route to each switch.</summary>
+    public string TftpServer { get; set; } = "";
+
+    // Built-in TFTP server
+    public bool TftpEnabled { get; set; } = true;
+    public int TftpPort { get; set; } = 69;
+    /// <summary>Firmware is served from here (read requests).</summary>
+    public string TftpRootFolder { get; set; } = Path.Combine(DataFolder, "tftp");
+    /// <summary>Config backups are written here (write requests). Never served back over TFTP.</summary>
+    public string TftpBackupFolder { get; set; } = Path.Combine(DataFolder, "backups");
+    /// <summary>Accept uploads from any address, not only from switches in the current run.</summary>
+    public bool TftpAllowUploadsFromAnyHost { get; set; }
+    public int MaxConcurrentSubnets { get; set; } = 4;
     /// <summary>Prefix length used to work out a switch's subnet when the list doesn't give one.</summary>
-    [ObservableProperty] private int _subnetPrefixLength = 24;
+    public int SubnetPrefixLength { get; set; } = 24;
 
-    [ObservableProperty] private bool _doBackup = true;
-    [ObservableProperty] private bool _doPreCommands = true;
-    [ObservableProperty] private bool _doUpgrade = true;
-    [ObservableProperty] private bool _doPostCommands = true;
-    [ObservableProperty] private bool _skipIfOnTargetVersion = true;
-    [ObservableProperty] private bool _abortOnPreCommandError = true;
+    public bool DoBackup { get; set; } = true;
+    public bool DoPreCommands { get; set; } = true;
+    public bool DoUpgrade { get; set; } = true;
+    public bool DoPostCommands { get; set; } = true;
+    public bool SkipIfOnTargetVersion { get; set; } = true;
+    public bool AbortOnPreCommandError { get; set; } = true;
 
-    [ObservableProperty] private int _commandTimeoutSeconds = 120;
-    [ObservableProperty] private int _upgradeTimeoutMinutes = 30;
-    [ObservableProperty] private int _rebootInitialWaitSeconds = 90;
-    [ObservableProperty] private int _rebootTimeoutMinutes = 20;
+    public int CommandTimeoutSeconds { get; set; } = 120;
+    public int UpgradeTimeoutMinutes { get; set; } = 30;
+    public int RebootInitialWaitSeconds { get; set; } = 90;
+    public int RebootTimeoutMinutes { get; set; } = 20;
 
-    [ObservableProperty] private string _logFolder =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SwitchUpdater", "logs");
+    public string LogFolder { get; set; } = Path.Combine(DataFolder, "logs");
 
-    [ObservableProperty] private string _switchListText =
-        "# host, type (fortiswitch|cbs), name (optional), firmware file (optional), subnet (optional)\n" +
+    public string SwitchListText { get; set; } = "# host, type (fortiswitch|cbs), name (optional), firmware file (optional), subnet (optional)\n" +
         "# 10.0.1.10, fortiswitch, core-sw1, FSW_148F-v7-build0453-FORTINET.out\n" +
         "# 10.0.1.20, cbs, access-sw1\n";
 
@@ -37,7 +44,7 @@ public sealed partial class AppSettings : ObservableObject
     // ---- persistence (SQLite; properties marked [NotPersisted], i.e. passwords, are never saved) ----
 
     public static string DataFolder => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SwitchUpdater");
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "SwitchUpdater");
 
     public static string DatabasePath => Path.Combine(DataFolder, "settings.db");
 

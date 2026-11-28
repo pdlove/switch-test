@@ -95,7 +95,7 @@ public sealed partial class SshSession : IDisposable
         {
             foreach (var p in e.Prompts) p.Response = _profile.Password;
         };
-        var info = new ConnectionInfo(_host, _port, _profile.Username,
+        var info = new Renci.SshNet.ConnectionInfo(_host, _port, _profile.Username,
             new PasswordAuthenticationMethod(_profile.Username, _profile.Password), kbd)
         {
             Timeout = TimeSpan.FromSeconds(15),
@@ -108,7 +108,7 @@ public sealed partial class SshSession : IDisposable
             e.CanTrust = true; // switches normally have self-generated keys; fingerprint is logged instead
             var fp = $"{e.HostKeyName} SHA256:{e.FingerPrintSHA256}";
             _entry.Info($"Host key {fp}");
-            SwitchEntry.Ui(() => _entry.SshHostKey = fp);
+            _entry.SshHostKey = fp;
         };
         _client.ErrorOccurred += (_, e) =>
         {
@@ -126,12 +126,9 @@ public sealed partial class SshSession : IDisposable
         }
         var serverVersion = _client.ConnectionInfo.ServerVersion ?? "";
         _entry.Info($"SSH connected ({serverVersion})");
-        SwitchEntry.Ui(() =>
-        {
-            _entry.SshConnected = true;
-            _entry.SshServerVersion = serverVersion;
-            _entry.SshUser = _profile.Username;
-        });
+        _entry.SshConnected = true;
+        _entry.SshServerVersion = serverVersion;
+        _entry.SshUser = _profile.Username;
 
         _shell = _client.CreateShellStream("vt100", 250, 60, 0, 0, 1 << 16);
         _shell.Closed += (_, _) => MarkClosed();
@@ -235,7 +232,7 @@ public sealed partial class SshSession : IDisposable
         if (_closed) return;
         _closed = true;
         _signal.Release();
-        SwitchEntry.Ui(() => _entry.SshConnected = false);
+        _entry.SshConnected = false;
     }
 
     public int Length
@@ -432,6 +429,6 @@ public sealed partial class SshSession : IDisposable
         try { _client?.Dispose(); } catch { /* ignore */ }
         _shell = null;
         _client = null;
-        SwitchEntry.Ui(() => _entry.SshConnected = false);
+        _entry.SshConnected = false;
     }
 }

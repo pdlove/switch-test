@@ -48,6 +48,7 @@ public static class SwitchListParser
 
             entries.Add(new SwitchEntry
             {
+                Id = entries.Count + 1,
                 Host = host,
                 Port = port,
                 Type = type,

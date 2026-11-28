@@ -1,61 +1,139 @@
 using System.Text;
-using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SwitchUpdater.Models;
 
 /// <summary>
-/// One switch in the run list. Observable properties must only be set on the UI thread;
-/// workers use <see cref="Ui"/> / <see cref="SetState"/>. The SSH transcript is thread-safe.
+/// One switch in the run list. Properties are written by the worker / TFTP threads and read by the web API;
+/// every setter bumps <see cref="ChangeTracker"/>.
 /// </summary>
-public sealed partial class SwitchEntry : ObservableObject
+public sealed class SwitchEntry
 {
+    public required int Id { get; init; }
     public required string Host { get; init; }
     public required int Port { get; init; }
     public required SwitchType Type { get; init; }
-    /// <summary>True when the list gave a name; otherwise the switch's hostname replaces it on first connection.</summary>
-    public bool NameFromList { get; init; }
     public required string Subnet { get; init; }
     /// <summary>Per-switch firmware file, overrides the type default when set.</summary>
     public string? Firmware { get; init; }
+    /// <summary>True when the list gave a name; otherwise the switch's hostname replaces it on first connection.</summary>
+    public bool NameFromList { get; init; }
 
-    public string TypeText => Type == SwitchType.FortiSwitch ? "FortiSwitch" : "Cisco CBS";
     public string HostText => Port == 22 ? Host : $"{Host}:{Port}";
 
-    [ObservableProperty] private string _name = "";
+    private T Set<T>(ref T field, T value)
+    {
+        field = value;
+        ChangeTracker.Bump();
+        return value;
+    }
+
+    private string _name = "", _hostname = "", _message = "", _versionBefore = "", _versionAfter = "", _model = "";
+    private string _sshUser = "", _sshServerVersion = "", _sshHostKey = "", _backupFile = "", _firmwareUsed = "";
+    private SwitchStatus _status = SwitchStatus.Pending;
+    private Stage _stage = Stage.None;
+    private bool _sshConnected;
+    private double? _progress;
+    private long _transferBytes;
+    private long? _transferTotal;
+    private DateTime? _startedAt, _finishedAt;
+
+    public string Name { get => _name; set => Set(ref _name, value); }
     /// <summary>Hostname reported by the switch, read on first connection (kept across resets).</summary>
-    [ObservableProperty] private string _hostname = "";
-    [ObservableProperty] private SwitchStatus _status = SwitchStatus.Pending;
-    [ObservableProperty] private string _step = "";
-    [ObservableProperty] private string _versionBefore = "";
-    [ObservableProperty] private string _versionAfter = "";
-    [ObservableProperty] private string _model = "";
-    [ObservableProperty] private string _elapsed = "";
+    public string Hostname { get => _hostname; set => Set(ref _hostname, value); }
+    public SwitchStatus Status { get => _status; set => Set(ref _status, value); }
+    public Stage Stage { get => _stage; set => Set(ref _stage, value); }
+    /// <summary>Extra detail: result text, error, or note about the current stage.</summary>
+    public string Message { get => _message; set => Set(ref _message, value); }
+    public string VersionBefore { get => _versionBefore; set => Set(ref _versionBefore, value); }
+    public string VersionAfter { get => _versionAfter; set => Set(ref _versionAfter, value); }
+    public string Model { get => _model; set => Set(ref _model, value); }
+    public string SshUser { get => _sshUser; set => Set(ref _sshUser, value); }
+    public string SshServerVersion { get => _sshServerVersion; set => Set(ref _sshServerVersion, value); }
+    public string SshHostKey { get => _sshHostKey; set => Set(ref _sshHostKey, value); }
+    public bool SshConnected { get => _sshConnected; set => Set(ref _sshConnected, value); }
+    public string BackupFile { get => _backupFile; set => Set(ref _backupFile, value); }
+    public string FirmwareUsed { get => _firmwareUsed; set => Set(ref _firmwareUsed, value); }
+    /// <summary>Firmware download progress 0-100 (only when the built-in TFTP server sees the transfer).</summary>
+    public double? Progress { get => _progress; set => Set(ref _progress, value); }
+    public long TransferBytes { get => _transferBytes; set => Set(ref _transferBytes, value); }
+    public long? TransferTotal { get => _transferTotal; set => Set(ref _transferTotal, value); }
+    public DateTime? StartedAt { get => _startedAt; set => Set(ref _startedAt, value); }
+    public DateTime? FinishedAt { get => _finishedAt; set => Set(ref _finishedAt, value); }
 
-    // SSH connection details shown in the detail pane
-    [ObservableProperty] private string _sshUser = "";
-    [ObservableProperty] private string _sshServerVersion = "";
-    [ObservableProperty] private string _sshHostKey = "";
-    [ObservableProperty] private bool _sshConnected;
-    [ObservableProperty] private string _backupFile = "";
-    [ObservableProperty] private string _firmwareUsed = "";
+    public string Elapsed
+    {
+        get
+        {
+            if (StartedAt is not { } start) return "";
+            var span = (FinishedAt ?? DateTime.Now) - start;
+            return span.ToString(span.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
+        }
+    }
 
-    public DateTime? StartedAt { get; set; }
-    public DateTime? FinishedAt { get; set; }
+    // ---------------- workflow helpers ----------------
+
+    public void EnterStage(Stage stage, string message = "")
+    {
+        Info($"--- {stage.Text()} ---");
+        Stage = stage;
+        Message = message;
+        if (stage != Stage.DownloadingFile && stage != Stage.ValidatingFile) Progress = null;
+    }
+
+    public void Finish(SwitchStatus status, string message)
+    {
+        Info($"{status}: {message}");
+        if (status is SwitchStatus.Success or SwitchStatus.Warning) Stage = Stage.Done;
+        Message = message;
+        Status = status;
+    }
+
+    public void Reset()
+    {
+        Status = SwitchStatus.Pending;
+        Stage = Stage.None;
+        Message = VersionBefore = VersionAfter = Model = "";
+        SshServerVersion = SshHostKey = BackupFile = FirmwareUsed = "";
+        SshConnected = false;
+        Progress = null;
+        TransferBytes = 0;
+        TransferTotal = null;
+        StartedAt = FinishedAt = null;
+        ClearLog();
+    }
 
     // ---------------- transcript ----------------
+    // Text before the last '\n' never changes ('\b' only erases within the current line),
+    // so the web UI can fetch it incrementally by offset.
 
     private readonly StringBuilder _log = new();
     private readonly object _logLock = new();
-    private int _logVersion;
-    private int _shownLogVersion = -1;
+    private int _logGeneration;
 
     public string LogText
     {
         get { lock (_logLock) return _log.ToString(); }
     }
 
-    /// <summary>Appends already-cleaned terminal text. A '\b' removes the previous character.</summary>
+    /// <summary>Returns complete lines from <paramref name="from"/> plus the unfinished last line.</summary>
+    public (int Generation, string Committed, int Next, string Partial) ReadLog(int generation, int from)
+    {
+        lock (_logLock)
+        {
+            if (generation != _logGeneration || from > _log.Length) from = 0;
+            int lastNl = -1;
+            for (int i = _log.Length - 1; i >= 0; i--)
+                if (_log[i] == '\n') { lastNl = i; break; }
+            int committedEnd = lastNl + 1;
+            if (from > committedEnd) from = committedEnd;
+            return (_logGeneration,
+                _log.ToString(from, committedEnd - from),
+                committedEnd,
+                _log.ToString(committedEnd, _log.Length - committedEnd));
+        }
+    }
+
+    /// <summary>Appends cleaned terminal text. A '\b' removes the previous character on the current line.</summary>
     public void AppendTerminal(string text)
     {
         lock (_logLock)
@@ -68,8 +146,8 @@ public sealed partial class SwitchEntry : ObservableObject
                 }
                 else _log.Append(c);
             }
-            _logVersion++;
         }
+        ChangeTracker.Bump();
     }
 
     /// <summary>Adds a tool message on its own line.</summary>
@@ -79,60 +157,13 @@ public sealed partial class SwitchEntry : ObservableObject
         {
             if (_log.Length > 0 && _log[^1] != '\n') _log.Append('\n');
             _log.Append($"=== [{DateTime.Now:HH:mm:ss}] {message}\n");
-            _logVersion++;
         }
-    }
-
-    /// <summary>Called by the UI timer; raises LogText change only if something was appended.</summary>
-    public void RefreshLogIfChanged()
-    {
-        int v;
-        lock (_logLock) v = _logVersion;
-        if (v == _shownLogVersion) return;
-        _shownLogVersion = v;
-        OnPropertyChanged(nameof(LogText));
+        ChangeTracker.Bump();
     }
 
     public void ClearLog()
     {
-        lock (_logLock) { _log.Clear(); _logVersion++; }
-    }
-
-    public void RefreshElapsed()
-    {
-        if (StartedAt is null) { Elapsed = ""; return; }
-        var span = (FinishedAt ?? DateTime.Now) - StartedAt.Value;
-        Elapsed = span.ToString(span.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
-    }
-
-    public void Reset()
-    {
-        Status = SwitchStatus.Pending;
-        Step = "";
-        VersionBefore = VersionAfter = Model = Elapsed = "";
-        SshServerVersion = SshHostKey = BackupFile = FirmwareUsed = "";
-        SshConnected = false;
-        StartedAt = FinishedAt = null;
-        ClearLog();
-    }
-
-    // ---------------- thread helpers ----------------
-
-    public static void Ui(Action action)
-    {
-        if (Dispatcher.UIThread.CheckAccess()) action();
-        else Dispatcher.UIThread.Post(action);
-    }
-
-    public void SetState(SwitchStatus status, string step)
-    {
-        Info(step);
-        Ui(() => { Status = status; Step = step; });
-    }
-
-    public void SetStep(string step)
-    {
-        Info(step);
-        Ui(() => Step = step);
+        lock (_logLock) { _log.Clear(); _logGeneration++; }
+        ChangeTracker.Bump();
     }
 }
