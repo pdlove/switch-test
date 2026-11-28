@@ -124,32 +124,34 @@
                     </Border>
                   </StackPanel>
                   <TextBlock Text="{Binding Step}" TextWrapping="Wrap" Margin="0,2,0,8" />
-                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                     <TextBlock Grid.Row="0" Classes="key" Text="Host" />
                     <TextBlock Grid.Row="0" Grid.Column="1" Classes="val" Text="{Binding HostText}" />
-                    <TextBlock Grid.Row="1" Classes="key" Text="Expected type" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="val" Text="{Binding TypeText}" />
-                    <TextBlock Grid.Row="2" Classes="key" Text="Detected model" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" Classes="val" Text="{Binding Model}" />
-                    <TextBlock Grid.Row="3" Classes="key" Text="SSH" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" Classes="val"
+                    <TextBlock Grid.Row="1" Classes="key" Text="Hostname" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Classes="val" Text="{Binding Hostname}" />
+                    <TextBlock Grid.Row="2" Classes="key" Text="Expected type" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Classes="val" Text="{Binding TypeText}" />
+                    <TextBlock Grid.Row="3" Classes="key" Text="Detected model" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Classes="val" Text="{Binding Model}" />
+                    <TextBlock Grid.Row="4" Classes="key" Text="SSH" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Classes="val"
                                Text="{Binding SshConnected, Converter={x:Static v:ConnectedTextConverter.Instance}}" />
-                    <TextBlock Grid.Row="4" Classes="key" Text="SSH user" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" Classes="val" Text="{Binding SshUser}" />
-                    <TextBlock Grid.Row="5" Classes="key" Text="SSH server" />
-                    <TextBlock Grid.Row="5" Grid.Column="1" Classes="val" Text="{Binding SshServerVersion}" />
-                    <TextBlock Grid.Row="6" Classes="key" Text="Host key" />
-                    <SelectableTextBlock Grid.Row="6" Grid.Column="1" Classes="val" Text="{Binding SshHostKey}" TextWrapping="Wrap" />
-                    <TextBlock Grid.Row="7" Classes="key" Text="Subnet" />
-                    <TextBlock Grid.Row="7" Grid.Column="1" Classes="val" Text="{Binding Subnet}" />
-                    <TextBlock Grid.Row="8" Classes="key" Text="Version" />
-                    <TextBlock Grid.Row="8" Grid.Column="1" Classes="val">
+                    <TextBlock Grid.Row="5" Classes="key" Text="SSH user" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" Classes="val" Text="{Binding SshUser}" />
+                    <TextBlock Grid.Row="6" Classes="key" Text="SSH server" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" Classes="val" Text="{Binding SshServerVersion}" />
+                    <TextBlock Grid.Row="7" Classes="key" Text="Host key" />
+                    <SelectableTextBlock Grid.Row="7" Grid.Column="1" Classes="val" Text="{Binding SshHostKey}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="8" Classes="key" Text="Subnet" />
+                    <TextBlock Grid.Row="8" Grid.Column="1" Classes="val" Text="{Binding Subnet}" />
+                    <TextBlock Grid.Row="9" Classes="key" Text="Version" />
+                    <TextBlock Grid.Row="9" Grid.Column="1" Classes="val">
                       <Run Text="{Binding VersionBefore}" /><Run Text="  →  " /><Run Text="{Binding VersionAfter}" />
                     </TextBlock>
-                    <TextBlock Grid.Row="9" Classes="key" Text="Firmware file" />
-                    <TextBlock Grid.Row="9" Grid.Column="1" Classes="val" Text="{Binding FirmwareUsed}" />
-                    <TextBlock Grid.Row="10" Classes="key" Text="Backup file" />
-                    <TextBlock Grid.Row="10" Grid.Column="1" Classes="val" Text="{Binding BackupFile}" />
+                    <TextBlock Grid.Row="10" Classes="key" Text="Firmware file" />
+                    <TextBlock Grid.Row="10" Grid.Column="1" Classes="val" Text="{Binding FirmwareUsed}" />
+                    <TextBlock Grid.Row="11" Classes="key" Text="Backup file" />
+                    <TextBlock Grid.Row="11" Grid.Column="1" Classes="val" Text="{Binding BackupFile}" />
                   </Grid>
                   <DockPanel Margin="0,10,0,4">
                     <CheckBox x:Name="FollowCheck" DockPanel.Dock="Right" Content="Follow output" IsChecked="True" />
@@ -226,9 +228,9 @@
 
           <TextBlock Classes="h" Text="Notes" />
           <TextBlock TextWrapping="Wrap" Opacity="0.8">
-            Passwords are kept in memory only and must be entered each time the program starts.
+            Passwords are kept in memory only; you are asked for any missing ones when you start a run.
             SSH host keys are accepted automatically; each switch's fingerprint is shown in its session pane and log.
-            Settings are saved to <Run Text="{x:Static m:AppSettings.SettingsPath}" />.
+            Settings are saved in the SQLite database <Run Text="{x:Static m:AppSettings.DatabasePath}" /> (passwords excluded).
           </TextBlock>
         </StackPanel>
       </ScrollViewer>

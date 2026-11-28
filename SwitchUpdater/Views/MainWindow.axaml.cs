@@ -18,8 +18,9 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContextChanged += (_, _) =>
         {
-            if (DataContext is MainViewModel vm)
-                vm.PropertyChanged += (_, e) =>
+            if (DataContext is not MainViewModel vm) return;
+            vm.PasswordPrompt = PromptForPasswordsAsync;
+            vm.PropertyChanged += (_, e) =>
                 {
                     if (e.PropertyName == nameof(MainViewModel.SelectedSwitch)) Watch(vm.SelectedSwitch);
                 };
@@ -27,6 +28,14 @@ public partial class MainWindow : Window
     }
 
     private MainViewModel? Vm => DataContext as MainViewModel;
+
+    private async Task<bool> PromptForPasswordsAsync(IReadOnlyList<SwitchType> types)
+    {
+        if (Vm is null) return false;
+        var requests = types.Select(t => new CredentialRequest(
+            t == SwitchType.FortiSwitch ? "FortiSwitch" : "Cisco CBS", Vm.Settings.Profile(t))).ToList();
+        return await new PasswordDialog(requests).ShowDialog<bool>(this);
+    }
 
     /// <summary>Keeps the SSH log scrolled to the end while "Follow output" is ticked.</summary>
     private void Watch(SwitchEntry? entry)

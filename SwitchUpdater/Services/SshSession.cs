@@ -67,6 +67,9 @@ public sealed partial class SshSession : IDisposable
         _port = entry.Port;
     }
 
+    /// <summary>Hostname taken from the CLI prompt at login (may be truncated by some switches).</summary>
+    public string PromptHostname { get; private set; } = "";
+
     public bool IsClosed => _closed || _client is not { IsConnected: true };
 
     /// <summary>Connects, logs in (including the CBS in-shell "User Name:" login) and waits for the CLI prompt.</summary>
@@ -145,6 +148,8 @@ public sealed partial class SshSession : IDisposable
         // Lock the prompt regex to this device's hostname so command output can't be mistaken for a prompt.
         var promptLine = LastLine(TextFrom(start));
         var m = Regex.Match(promptLine, @"^([^\s#>(]+)");
+        if (m.Success)
+            PromptHostname = m.Groups[1].Value;
         if (m.Success)
             _prompt = new Regex("^" + Regex.Escape(m.Groups[1].Value) + @"[^\n]{0,60}?[#>]\s?$");
         _entry.Info($"Logged in, prompt '{promptLine.Trim()}'");

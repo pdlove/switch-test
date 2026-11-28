@@ -65,11 +65,11 @@ public sealed class UpdateRunner(AppSettings settings)
         try
         {
             Directory.CreateDirectory(RunLogFolder);
-            var sb = new StringBuilder("Name,Host,Type,Subnet,Status,Model,VersionBefore,VersionAfter,BackupFile,Elapsed,Message\n");
+            var sb = new StringBuilder("Name,Hostname,Host,Type,Subnet,Status,Model,VersionBefore,VersionAfter,BackupFile,Elapsed,Message\n");
             foreach (var e in entries)
                 sb.AppendLine(string.Join(',', new[]
                 {
-                    e.Name, e.HostText, e.TypeText, e.Subnet, e.Status.ToString(), e.Model,
+                    e.Name, e.Hostname, e.HostText, e.TypeText, e.Subnet, e.Status.ToString(), e.Model,
                     e.VersionBefore, e.VersionAfter, e.BackupFile, e.Elapsed, e.Step,
                 }.Select(Csv)));
             File.WriteAllText(Path.Combine(RunLogFolder, "summary.csv"), sb.ToString());

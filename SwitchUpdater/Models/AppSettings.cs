@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SwitchUpdater.Models;
@@ -36,34 +34,29 @@ public sealed partial class AppSettings : ObservableObject
 
     public TypeProfile Profile(SwitchType type) => type == SwitchType.FortiSwitch ? FortiSwitch : CiscoCbs;
 
-    // ---- persistence (passwords are [JsonIgnore] and never saved) ----
+    // ---- persistence (SQLite; properties marked [NotPersisted], i.e. passwords, are never saved) ----
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() },
-    };
+    public static string DataFolder => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SwitchUpdater");
 
-    public static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SwitchUpdater", "settings.json");
+    public static string DatabasePath => Path.Combine(DataFolder, "settings.db");
 
     public static AppSettings Load()
     {
         try
         {
-            if (File.Exists(SettingsPath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOptions) ?? new AppSettings();
+            return new Services.SettingsStore(DatabasePath).Load();
         }
         catch
         {
-            // Corrupt settings: fall back to defaults.
+            // Unreadable database: start from defaults rather than refusing to open.
+            return new AppSettings();
         }
-        return new AppSettings();
     }
 
-    public void Save()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-        File.WriteAllText(SettingsPath, JsonSerializer.Serialize(this, JsonOptions));
-    }
+    public void Save() => new Services.SettingsStore(DatabasePath).Save(this);
 }
+
+/// <summary>Marks a settings property that must never be written to disk.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class NotPersistedAttribute : Attribute;

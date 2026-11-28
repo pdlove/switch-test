@@ -86,7 +86,7 @@ public sealed partial class MainViewModel : ObservableObject
             StatusText = "Nothing pending. Use 'Reset all' or 'Retry failed' first.";
             return;
         }
-        if (!ValidatePasswords()) return;
+        if (!await EnsurePasswordsAsync()) return;
 
         try { Settings.Save(); } catch { /* not fatal */ }
 
@@ -117,13 +117,21 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private bool ValidatePasswords()
+    /// <summary>Set by the window: asks the user for the passwords of the given switch types. Returns false if cancelled.</summary>
+    public Func<IReadOnlyList<SwitchType>, Task<bool>>? PasswordPrompt { get; set; }
+
+    private List<SwitchType> MissingPasswords() =>
+        Switches.Where(s => s.Status == SwitchStatus.Pending).Select(s => s.Type).Distinct()
+            .Where(t => string.IsNullOrEmpty(Settings.Profile(t).Password)).ToList();
+
+    private async Task<bool> EnsurePasswordsAsync()
     {
-        var types = Switches.Where(s => s.Status == SwitchStatus.Pending).Select(s => s.Type).Distinct();
-        var missing = types.Where(t => string.IsNullOrEmpty(Settings.Profile(t).Password)).ToList();
+        var missing = MissingPasswords();
         if (missing.Count == 0) return true;
-        StatusText = "Enter the password for: " + string.Join(", ",
-            missing.Select(t => t == SwitchType.FortiSwitch ? "FortiSwitch" : "Cisco CBS")) + " (Settings tabs).";
+        if (PasswordPrompt is not null && await PasswordPrompt(missing) && MissingPasswords().Count == 0)
+            return true;
+        StatusText = "Start cancelled: a password is needed for " + string.Join(", ",
+            missing.Select(t => t == SwitchType.FortiSwitch ? "FortiSwitch" : "Cisco CBS")) + ".";
         return false;
     }
 
@@ -177,6 +185,7 @@ public sealed partial class MainViewModel : ObservableObject
         to.SessionInitCommands = from.SessionInitCommands;
         to.IdentifyCommand = from.IdentifyCommand;
         to.IdentifyPattern = from.IdentifyPattern;
+        to.HostnamePattern = from.HostnamePattern;
         to.VersionCommand = from.VersionCommand;
         to.VersionPattern = from.VersionPattern;
         to.BackupCommands = from.BackupCommands;

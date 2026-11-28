@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SwitchUpdater.Models;
@@ -14,7 +13,7 @@ public sealed partial class TypeProfile : ObservableObject
 
     /// <summary>Never written to disk.</summary>
     [ObservableProperty]
-    [property: JsonIgnore]
+    [property: NotPersisted]
     private string _password = "";
 
     [ObservableProperty] private int _port = 22;
@@ -26,7 +25,7 @@ public sealed partial class TypeProfile : ObservableObject
     /// Also used to skip switches that already run it.</summary>
     [ObservableProperty] private string _targetVersion = "";
 
-    [ObservableProperty] private string _backupFileName = "{name}_{date}_{time}.cfg";
+    [ObservableProperty] private string _backupFileName = "{hostname}_{date}_{time}.cfg";
 
     /// <summary>Run once after every login (e.g. disable paging).</summary>
     [ObservableProperty] private string _sessionInitCommands = "";
@@ -35,6 +34,12 @@ public sealed partial class TypeProfile : ObservableObject
     /// <summary>Regex that must match the identify output for the switch to be accepted as this type.
     /// The first capture group (if any) is shown as the model.</summary>
     [ObservableProperty] private string _identifyPattern = "";
+
+    /// <summary>Regex whose first capture group is the hostname, applied to the identify output.
+    /// Falls back to the CLI prompt when it doesn't match.</summary>
+    [ObservableProperty] private string _hostnamePattern = DefaultHostnamePattern;
+
+    public const string DefaultHostnamePattern = @"(?im)^\s*(?:Hostname|System Name)\s*:\s*(\S+)";
 
     [ObservableProperty] private string _versionCommand = "";
     /// <summary>Regex whose first capture group is the firmware version.</summary>
@@ -55,7 +60,7 @@ public sealed partial class TypeProfile : ObservableObject
     public static TypeProfile DefaultFortiSwitch() => new()
     {
         Username = "admin",
-        BackupFileName = "{name}_{date}_{time}.conf",
+        BackupFileName = "{hostname}_{date}_{time}.conf",
         SessionInitCommands = "",
         IdentifyCommand = "get system status",
         IdentifyPattern = @"(FortiSwitch[\w-]*)",
@@ -72,7 +77,7 @@ public sealed partial class TypeProfile : ObservableObject
     public static TypeProfile DefaultCiscoCbs() => new()
     {
         Username = "cisco",
-        BackupFileName = "{name}_{date}_{time}.cfg",
+        BackupFileName = "{hostname}_{date}_{time}.cfg",
         SessionInitCommands = "terminal datadump",
         IdentifyCommand = "show system",
         IdentifyPattern = @"\b(CBS\d+[\w-]*)",

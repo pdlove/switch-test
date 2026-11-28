@@ -59,29 +59,31 @@
     <TextBox Classes="mono cmds" Text="{Binding PostUpdateCommands}" />
 
     <TextBlock Classes="h" Text="Advanced" />
-    <TextBlock Classes="hint" Text="Placeholders: {tftp} {firmware} {backupfile} {name} {host} {date} {time} {type}. (y/n) questions are answered automatically and paging prompts are skipped." />
-    <Grid Classes="form" ColumnDefinitions="200,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+    <TextBlock Classes="hint" Text="Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}. (y/n) questions are answered automatically and paging prompts are skipped." />
+    <Grid Classes="form" ColumnDefinitions="200,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
       <TextBlock Grid.Row="0" Classes="label" Text="Session init commands" />
       <TextBox Grid.Row="0" Grid.Column="1" Classes="mono cmds" MinHeight="40" Text="{Binding SessionInitCommands}" />
       <TextBlock Grid.Row="1" Classes="label" Text="Identify command" />
       <TextBox Grid.Row="1" Grid.Column="1" Classes="mono" Text="{Binding IdentifyCommand}" />
       <TextBlock Grid.Row="2" Classes="label" Text="Identify regex" />
       <TextBox Grid.Row="2" Grid.Column="1" Classes="mono" Text="{Binding IdentifyPattern}" />
-      <TextBlock Grid.Row="3" Classes="label" Text="Version command" />
-      <TextBox Grid.Row="3" Grid.Column="1" Classes="mono" Text="{Binding VersionCommand}" />
-      <TextBlock Grid.Row="4" Classes="label" Text="Version regex" />
-      <TextBox Grid.Row="4" Grid.Column="1" Classes="mono" Text="{Binding VersionPattern}" />
-      <TextBlock Grid.Row="5" Classes="label" Text="Backup commands" />
-      <TextBox Grid.Row="5" Grid.Column="1" Classes="mono cmds" MinHeight="40" Text="{Binding BackupCommands}" />
-      <TextBlock Grid.Row="6" Classes="label" Text="Upgrade commands" VerticalAlignment="Top" Margin="0,6,12,0" />
-      <StackPanel Grid.Row="6" Grid.Column="1">
+      <TextBlock Grid.Row="3" Classes="label" Text="Hostname regex" />
+      <TextBox Grid.Row="3" Grid.Column="1" Classes="mono" Text="{Binding HostnamePattern}" />
+      <TextBlock Grid.Row="4" Classes="label" Text="Version command" />
+      <TextBox Grid.Row="4" Grid.Column="1" Classes="mono" Text="{Binding VersionCommand}" />
+      <TextBlock Grid.Row="5" Classes="label" Text="Version regex" />
+      <TextBox Grid.Row="5" Grid.Column="1" Classes="mono" Text="{Binding VersionPattern}" />
+      <TextBlock Grid.Row="6" Classes="label" Text="Backup commands" />
+      <TextBox Grid.Row="6" Grid.Column="1" Classes="mono cmds" MinHeight="40" Text="{Binding BackupCommands}" />
+      <TextBlock Grid.Row="7" Classes="label" Text="Upgrade commands" VerticalAlignment="Top" Margin="0,6,12,0" />
+      <StackPanel Grid.Row="7" Grid.Column="1">
         <TextBox Classes="mono cmds" MinHeight="40" Text="{Binding UpgradeCommands}" />
         <TextBlock Classes="hint" Text="The last command must make the switch reboot." />
       </StackPanel>
-      <TextBlock Grid.Row="7" Classes="label" Text="Error regex" />
-      <TextBox Grid.Row="7" Grid.Column="1" Classes="mono" Text="{Binding ErrorPattern}" />
-      <TextBlock Grid.Row="8" Classes="label" Text="Answer to (y/n)" />
-      <TextBox Grid.Row="8" Grid.Column="1" Classes="mono" Text="{Binding ConfirmResponse}" HorizontalAlignment="Left" Width="80" />
+      <TextBlock Grid.Row="8" Classes="label" Text="Error regex" />
+      <TextBox Grid.Row="8" Grid.Column="1" Classes="mono" Text="{Binding ErrorPattern}" />
+      <TextBlock Grid.Row="9" Classes="label" Text="Answer to (y/n)" />
+      <TextBox Grid.Row="9" Grid.Column="1" Classes="mono" Text="{Binding ConfirmResponse}" HorizontalAlignment="Left" Width="80" />
     </Grid>
   </StackPanel>
 </UserControl>

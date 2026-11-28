@@ -52,6 +52,7 @@ public static class SwitchListParser
                 Port = port,
                 Type = type,
                 Name = Col(2).Length > 0 ? Col(2) : host,
+                NameFromList = Col(2).Length > 0,
                 Firmware = Col(3).Length > 0 ? Col(3) : null,
                 Subnet = subnet,
             });

@@ -13,13 +13,17 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder)
 
     public async Task RunAsync(SwitchEntry e, CancellationToken ct)
     {
+        // Name/Hostname are UI-bound; keep worker-side copies.
+        string name = e.Name;
+        string hostname = e.Hostname;
         var profile = settings.Profile(e.Type);
         var warnings = new List<string>();
         var now = DateTime.Now;
         var vars = new Dictionary<string, string>
         {
             ["tftp"] = settings.TftpServer.Trim(),
-            ["name"] = SafeFileName(e.Name),
+            ["name"] = SafeFileName(name),
+            ["hostname"] = SafeFileName(hostname.Length > 0 ? hostname : name),
             ["host"] = e.Host,
             ["date"] = now.ToString("yyyyMMdd"),
             ["time"] = now.ToString("HHmmss"),
@@ -54,6 +58,28 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder)
             // --- version before (reuse the identify output when it's the same command) ---
             var before = await ReadVersionAsync(s, profile, cmdTimeout, ct,
                 profile.VersionCommand.Trim() == profile.IdentifyCommand.Trim() ? identifyOutput : null);
+
+            // --- hostname (first connection only) ---
+            if (hostname.Length == 0)
+            {
+                hostname = ReadHostname(identifyOutput, profile, s);
+                if (hostname.Length > 0)
+                {
+                    e.Info($"Hostname: {hostname}");
+                    if (!e.NameFromList) name = hostname;
+                    vars["name"] = SafeFileName(name);
+                    vars["hostname"] = SafeFileName(hostname);
+                    vars["backupfile"] = Expand(profile.BackupFileName, vars);
+                    string n = name, h = hostname, bf = vars["backupfile"];
+                    SwitchEntry.Ui(() =>
+                    {
+                        e.Hostname = h;
+                        e.Name = n;
+                        if (settings.DoBackup) e.BackupFile = bf;
+                    });
+                }
+                else e.Info("Could not determine the hostname");
+            }
             SwitchEntry.Ui(() => e.VersionBefore = before);
             e.Info($"Current version: {(before.Length > 0 ? before : "(not found)")}");
 
@@ -131,7 +157,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder)
                 e.FinishedAt = DateTime.Now;
                 e.RefreshElapsed();
             });
-            SaveLog(e);
+            SaveLog(e, name);
         }
     }
 
@@ -190,9 +216,27 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder)
                 // best effort only
             }
         }
+        // Still record which device answered, so the wrong list entry is easy to identify.
+        var promptHost = s.PromptHostname;
+        if (promptHost.Length > 0)
+        {
+            e.Info($"Hostname (from prompt): {promptHost}");
+            SwitchEntry.Ui(() => { if (e.Hostname.Length == 0) e.Hostname = promptHost; });
+        }
+        var who = promptHost.Length > 0 ? $" ({promptHost})" : "";
         throw new StepFailed(looksLikeOther
-            ? $"Expected {e.TypeText} but the switch looks like a {otherName}"
-            : $"Expected {e.TypeText} but '{profile.IdentifyCommand}' output did not match");
+            ? $"Expected {e.TypeText} but the switch{who} looks like a {otherName}"
+            : $"Expected {e.TypeText} but '{profile.IdentifyCommand}' output did not match{who}");
+    }
+
+    private static string ReadHostname(string? identifyOutput, TypeProfile profile, SshSession s)
+    {
+        if (identifyOutput is not null && !string.IsNullOrWhiteSpace(profile.HostnamePattern))
+        {
+            var m = Regex.Match(identifyOutput, profile.HostnamePattern);
+            if (m.Success) return (m.Groups.Count > 1 ? m.Groups[1].Value : m.Value).Trim();
+        }
+        return s.PromptHostname;
     }
 
     private static async Task<string> ReadVersionAsync(SshSession s, TypeProfile profile, TimeSpan timeout,
@@ -316,12 +360,12 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder)
         return new string(s.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
     }
 
-    private void SaveLog(SwitchEntry e)
+    private void SaveLog(SwitchEntry e, string name)
     {
         try
         {
             Directory.CreateDirectory(runLogFolder);
-            File.WriteAllText(Path.Combine(runLogFolder, SafeFileName(e.Name) + ".log"), e.LogText);
+            File.WriteAllText(Path.Combine(runLogFolder, SafeFileName(name) + ".log"), e.LogText);
         }
         catch (Exception ex)
         {

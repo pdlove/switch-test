@@ -13,7 +13,8 @@ public sealed partial class SwitchEntry : ObservableObject
     public required string Host { get; init; }
     public required int Port { get; init; }
     public required SwitchType Type { get; init; }
-    public required string Name { get; init; }
+    /// <summary>True when the list gave a name; otherwise the switch's hostname replaces it on first connection.</summary>
+    public bool NameFromList { get; init; }
     public required string Subnet { get; init; }
     /// <summary>Per-switch firmware file, overrides the type default when set.</summary>
     public string? Firmware { get; init; }
@@ -21,6 +22,9 @@ public sealed partial class SwitchEntry : ObservableObject
     public string TypeText => Type == SwitchType.FortiSwitch ? "FortiSwitch" : "Cisco CBS";
     public string HostText => Port == 22 ? Host : $"{Host}:{Port}";
 
+    [ObservableProperty] private string _name = "";
+    /// <summary>Hostname reported by the switch, read on first connection (kept across resets).</summary>
+    [ObservableProperty] private string _hostname = "";
     [ObservableProperty] private SwitchStatus _status = SwitchStatus.Pending;
     [ObservableProperty] private string _step = "";
     [ObservableProperty] private string _versionBefore = "";
