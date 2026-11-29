@@ -12,13 +12,23 @@ dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=tru
 ```
 
 ## Access
-- **No `UiPassword` set (default):** the UI only answers requests from the same machine (`http://localhost:5280`).
-- **To use it from other machines,** set a password in `appsettings.json` (`"UiPassword": "..."`),
-  or start it with `--UiPassword=...` or the environment variable `UiPassword=...`.
-  Everyone then has to log in.
-- **Listen address/port:** `Urls` in `appsettings.json` (default `http://*:5280`).
-  Plain HTTP sends switch passwords across the network unencrypted, so prefer HTTPS: configure a Kestrel certificate or put a reverse proxy in front.
-  Don't put a proxy on the same machine without setting `UiPassword`; the proxy's requests would look local and get in without logging in.
+- **Starting it remotely:** SSH to the server and run it (`./SwitchUpdater`, or `dotnet run` from source).
+  The console then lists the addresses to open from your own browser, e.g. `http://192.168.1.10:5280`.
+  The published binary can be started from any directory.
+- **Password:** everyone logs in with the UI password.
+  - **First launch:** a random password is generated and printed on the console, once. Only a salted hash is stored (in `settings.db`).
+  - **Change it:** Settings tab → Web UI password, or on the server console:
+    ```
+    ./SwitchUpdater set-password       # prompts for a new one (or: echo 'newpass' | ./SwitchUpdater set-password)
+    ./SwitchUpdater reset-password     # generates and prints a new random one
+    ```
+    These work while the server is running. Changing the password logs out all other browser sessions within a few seconds.
+  - **Override:** `--UiPassword=...`, the environment variable `UiPassword`, or `"UiPassword"` in `appsettings.json` replaces the stored password
+    (and then can't be changed from the UI). Prefer `set-password`, which keeps the password out of files and shell history.
+- **Listen address/port:** `Urls` in `appsettings.json` (default `http://*:5280`, all interfaces).
+  Plain HTTP sends passwords across the network unencrypted, so prefer HTTPS: configure a Kestrel certificate or put a reverse proxy in front.
+- **Keep it running after you log out of SSH:** use `nohup ./SwitchUpdater &`, `tmux`/`screen`, or a systemd service.
+  As a service, the generated password is in the journal (`journalctl -u <service>`). Or just run `reset-password`.
 
 ## Built-in TFTP server
 - **Port:** listens on UDP 69 by default (Settings → Built-in TFTP server). Stop any other TFTP service first.

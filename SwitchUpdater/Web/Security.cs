@@ -1,22 +1,21 @@
-using System.Net;
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace SwitchUpdater.Web;
 
 /// <summary>
-/// Access control for the web UI.
-/// - No UiPassword configured: only requests from this machine (loopback, Host = localhost) are allowed.
-/// - UiPassword configured: everyone must log in; a session cookie is issued.
+/// Access control for the web UI: everyone logs in with the UI password (see <see cref="UiPassword"/>)
+/// and gets a session cookie. Changing the password invalidates every existing session.
 /// State-changing requests must carry the X-Requested-With header, which a cross-site form cannot send.
 /// </summary>
 public static class Security
 {
+    private const string StampClaim = "pwstamp";
+
     public static void AddUiAuthentication(WebApplicationBuilder builder)
     {
+        builder.Services.AddSingleton<UiPassword>();
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(o =>
             {
@@ -25,17 +24,19 @@ public static class Security
                 o.Cookie.SameSite = SameSiteMode.Strict;
                 o.ExpireTimeSpan = TimeSpan.FromHours(12);
                 o.SlidingExpiration = true;
+                o.Events.OnValidatePrincipal = ctx =>
+                {
+                    var pw = ctx.HttpContext.RequestServices.GetRequiredService<UiPassword>();
+                    if (ctx.Principal?.FindFirst(StampClaim)?.Value != pw.Stamp())
+                        ctx.RejectPrincipal();
+                    return Task.CompletedTask;
+                };
             });
     }
 
-    private static string UiPassword(IConfiguration config) => config["UiPassword"] ?? "";
-
-    private static readonly HashSet<string> LocalHosts = new(StringComparer.OrdinalIgnoreCase) { "localhost", "127.0.0.1", "[::1]" };
-
-    public static Func<HttpContext, Func<Task>, Task> Gate(IConfiguration config) => async (ctx, next) =>
+    public static Func<HttpContext, Func<Task>, Task> Gate() => async (ctx, next) =>
     {
         var path = ctx.Request.Path.Value ?? "/";
-        bool isApi = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
 
         if (!HttpMethods.IsGet(ctx.Request.Method) && !HttpMethods.IsHead(ctx.Request.Method)
             && ctx.Request.Headers["X-Requested-With"] != "SwitchUpdater")
@@ -45,49 +46,51 @@ public static class Security
             return;
         }
 
-        var password = UiPassword(config);
-        if (password.Length == 0)
-        {
-            var ip = ctx.Connection.RemoteIpAddress;
-            bool local = ip is not null && IPAddress.IsLoopback(ip) && LocalHosts.Contains(ctx.Request.Host.Host);
-            if (!local)
-            {
-                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
-                ctx.Response.ContentType = "text/plain";
-                await ctx.Response.WriteAsync(
-                    "Switch Updater only accepts connections from this computer until a UI password is set.\n" +
-                    "Set \"UiPassword\" in appsettings.json (or start with --UiPassword=...) to allow access from other machines.");
-                return;
-            }
-            await next();
-            return;
-        }
-
         bool open = path is "/login.html" or "/app.css" or "/api/login";
         if (open || ctx.User.Identity?.IsAuthenticated == true)
         {
             await next();
             return;
         }
-        if (isApi) ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)) ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
         else ctx.Response.Redirect("/login.html");
     };
 
-    public static bool PasswordRequired(IConfiguration config) => UiPassword(config).Length > 0;
-
-    public static async Task<IResult> LoginAsync(HttpContext ctx, IConfiguration config, string? password)
+    public static async Task<IResult> LoginAsync(HttpContext ctx, UiPassword pw, string? password)
     {
-        var expected = UiPassword(config);
-        if (expected.Length == 0) return Results.Ok();
-        var a = SHA256.HashData(Encoding.UTF8.GetBytes(password ?? ""));
-        var b = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
-        if (!CryptographicOperations.FixedTimeEquals(a, b))
+        if (!pw.Verify(password))
         {
             await Task.Delay(1000); // slow down guessing
             return Results.Unauthorized();
         }
-        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "operator")], CookieAuthenticationDefaults.AuthenticationScheme);
-        await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+        await SignInAsync(ctx, pw);
         return Results.Ok();
+    }
+
+    public record ChangeRequest(string? Current, string? NewPassword);
+
+    public static async Task<IResult> ChangeAsync(HttpContext ctx, UiPassword pw, ChangeRequest req)
+    {
+        if (pw.FromConfig)
+            return Results.Json(new { error = "The UI password is set in the configuration (UiPassword). Change it there." }, statusCode: 409);
+        if (!pw.Verify(req.Current))
+        {
+            await Task.Delay(1000);
+            return Results.Json(new { error = "The current password is wrong." }, statusCode: 400);
+        }
+        var np = req.NewPassword ?? "";
+        if (np.Length < 8)
+            return Results.Json(new { error = "The new password must be at least 8 characters." }, statusCode: 400);
+        pw.Set(np);
+        await SignInAsync(ctx, pw); // keep this session; all others are logged out
+        return Results.Ok();
+    }
+
+    private static Task SignInAsync(HttpContext ctx, UiPassword pw)
+    {
+        var identity = new ClaimsIdentity(
+            [new Claim(ClaimTypes.Name, "operator"), new Claim(StampClaim, pw.Stamp())],
+            CookieAuthenticationDefaults.AuthenticationScheme);
+        return ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
     }
 }

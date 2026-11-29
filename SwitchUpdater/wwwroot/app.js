@@ -89,7 +89,8 @@ function render() {
   $("#subnetsInput").disabled = running;
   $$("[data-quick]").forEach(cb => (cb.disabled = running));
   $$("fieldset.lockable").forEach(f => (f.disabled = running));
-  $("#logoutBtn").hidden = !state.loginRequired;
+  $("#uiPwConfig").hidden = !state.uiPasswordFromConfig;
+  $("#uiPwFields").disabled = state.uiPasswordFromConfig;
 
   // TFTP badge
   const t = state.tftp, tb = $("#tftpBadge");
@@ -479,6 +480,18 @@ async function loadFirmwareList() {
     $("#firmwareFiles").innerHTML = files.map(f => `<option value="${esc(f)}">`).join("");
   } catch { /* ignore */ }
 }
+
+$("#uiPwForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const cur = $("#uiPwCurrent"), np = $("#uiPwNew"), rep = $("#uiPwRepeat");
+  if (np.value.length < 8) { toast("The new password must be at least 8 characters.", true); return; }
+  if (np.value !== rep.value) { toast("The new passwords don't match.", true); return; }
+  try {
+    await api("POST", "/api/ui-password", { current: cur.value, newPassword: np.value });
+    cur.value = np.value = rep.value = "";
+    toast("UI password changed");
+  } catch (err) { toast(err.message, true); }
+});
 
 $("#logoutBtn").addEventListener("click", async () => { await post("/api/logout"); location.href = "/login.html"; });
 

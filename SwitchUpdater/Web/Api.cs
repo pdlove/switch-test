@@ -24,7 +24,8 @@ public static class Api
     {
         var api = app.MapGroup("/api");
 
-        api.MapPost("/login", (HttpContext ctx, IConfiguration cfg, LoginRequest req) => Security.LoginAsync(ctx, cfg, req.Password));
+        api.MapPost("/login", (HttpContext ctx, UiPassword pw, LoginRequest req) => Security.LoginAsync(ctx, pw, req.Password));
+        api.MapPost("/ui-password", (HttpContext ctx, UiPassword pw, Security.ChangeRequest req) => Security.ChangeAsync(ctx, pw, req));
         api.MapPost("/logout", async (HttpContext ctx) =>
         {
             await ctx.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -154,7 +155,7 @@ public static class Api
             lastRunFolder = st.LastRunFolder,
             lastError = st.LastError,
             listErrors = st.ListErrors,
-            loginRequired = Security.PasswordRequired(cfg),
+            uiPasswordFromConfig = cfg["UiPassword"] is { Length: > 0 },
             passwordsSet = new
             {
                 fortiSwitch = st.Settings.FortiSwitch.Password.Length > 0,

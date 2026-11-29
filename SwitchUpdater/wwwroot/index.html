@@ -19,7 +19,7 @@
   <div class="topbar-right">
     <span id="tftpBadge" class="badge">TFTP</span>
     <span id="connBadge" class="badge">connecting…</span>
-    <button id="logoutBtn" class="link" hidden>Log out</button>
+    <button id="logoutBtn" class="link">Log out</button>
   </div>
 </header>
 
@@ -125,6 +125,18 @@
       <div id="generalForm" class="form"></div>
       <div class="toolbar"><button class="primary save-settings">Save settings</button></div>
     </fieldset>
+    <form id="uiPwForm" class="form">
+      <h3>Web UI password</h3>
+      <p id="uiPwConfig" class="help" hidden>The password is set by <b>UiPassword</b> in the configuration, so it can't be changed here.</p>
+      <fieldset id="uiPwFields">
+        <div class="row"><label for="uiPwCurrent">Current password</label><input type="password" id="uiPwCurrent" autocomplete="current-password"></div>
+        <div class="row"><label for="uiPwNew">New password</label><input type="password" id="uiPwNew" autocomplete="new-password" minlength="8"></div>
+        <div class="row"><label for="uiPwRepeat">Repeat new password</label><input type="password" id="uiPwRepeat" autocomplete="new-password"></div>
+        <div class="row"><span></span><span class="help">At least 8 characters. Other browser sessions are logged out.
+          On the server console, <span class="mono">SwitchUpdater set-password</span> or <span class="mono">reset-password</span> also work.</span></div>
+        <div class="toolbar"><button type="submit" class="primary">Change password</button></div>
+      </fieldset>
+    </form>
   </section>
 
   <section id="tab-forti" class="tab">
