@@ -27,6 +27,10 @@ public sealed class TransferInfo
     public string? Error { get; set; }
     public string? SwitchName { get; set; }
     public string? SavedPath { get; set; }
+    /// <summary>Packets sent again because no acknowledgement came back in time (a sign of packet loss).</summary>
+    public int Retransmits { get; set; }
+    /// <summary>Smoothed round-trip time to the client, in milliseconds.</summary>
+    public int? RttMs { get; set; }
     public double? Percent => Total is > 0 ? Math.Min(100.0, Bytes * 100.0 / Total.Value) : null;
 }
 
@@ -91,7 +95,6 @@ public sealed class TftpExpectation : IDisposable
 public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService, IDisposable
 {
     private const ushort OpRrq = 1, OpWrq = 2, OpData = 3, OpAck = 4, OpError = 5, OpOack = 6;
-    private const int MaxRetries = 6;
     private const int MaxBlockSize = 1468;           // stay within an Ethernet MTU
     private const long MaxUploadBytes = 64L << 20;   // config backups are small
 
@@ -173,6 +176,11 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
     }
 
     public void Dispose() => StopListener();
+
+    /// <summary>Takes new settings that don't need the listener restarted (timing, block size).</summary>
+    public void UseSettings(AppSettings settings) => _settings = settings;
+
+    private int Retries => Math.Clamp(_settings?.TftpRetries ?? 10, 1, 100);
 
     // ---------------- expectations ----------------
 
@@ -276,14 +284,15 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
 
     private record struct Negotiated(int BlockSize, TimeSpan Timeout, List<KeyValuePair<string, string>> Oack);
 
-    private static Negotiated Negotiate(Dictionary<string, string> options, Func<long?> tsizeForReply, Action<long>? tsizeFromClient)
+    private Negotiated Negotiate(Dictionary<string, string> options, Func<long?> tsizeForReply, Action<long>? tsizeFromClient)
     {
         int blk = 512;
-        var timeout = TimeSpan.FromSeconds(3);
+        var timeout = TimeSpan.FromSeconds(Math.Clamp(_settings?.TftpRetransmitSeconds ?? 5, 1, 255));
+        int maxBlk = Math.Clamp(_settings?.TftpMaxBlockSize ?? MaxBlockSize, 512, MaxBlockSize);
         var oack = new List<KeyValuePair<string, string>>();
         if (options.TryGetValue("blksize", out var b) && int.TryParse(b, out var bs) && bs >= 8)
         {
-            blk = Math.Min(bs, MaxBlockSize);
+            blk = Math.Min(bs, maxBlk);
             oack.Add(new("blksize", blk.ToString()));
         }
         if (options.TryGetValue("timeout", out var to) && int.TryParse(to, out var ts) && ts is >= 1 and <= 255)
@@ -316,10 +325,11 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
         t.Total = fs.Length;
         var n = Negotiate(options, () => fs.Length, null);
 
+        var rto = new RetransmitTimer(n.Timeout);
         if (n.Oack.Count > 0)
         {
             var oack = BuildOack(n.Oack);
-            if (!await SendAndWaitAckAsync(sock, oack, oack.Length, 0, n.Timeout, ct))
+            if (!await SendAndWaitAckAsync(sock, oack, oack.Length, 0, rto, t, ct))
                 throw new TftpFailure("Timed out waiting for option acknowledgement", sendToClient: false);
         }
 
@@ -331,8 +341,8 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
             int len = await ReadFullAsync(fs, buf.AsMemory(4, n.BlockSize), ct);
             BinaryPrimitives.WriteUInt16BigEndian(buf, OpData);
             BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(2), block);
-            if (!await SendAndWaitAckAsync(sock, buf, 4 + len, block, n.Timeout, ct))
-                throw new TftpFailure($"Timed out at block {block} ({t.Bytes} bytes sent)", sendToClient: false);
+            if (!await SendAndWaitAckAsync(sock, buf, 4 + len, block, rto, t, ct))
+                throw new TftpFailure($"No acknowledgement for block {block} after {Retries} retransmissions ({t.Bytes:N0} bytes sent)", sendToClient: false);
 
             t.Bytes += len;
             ChangeTracker.Bump();
@@ -382,7 +392,7 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
                     var pkt = await ReceiveAsync(sock, n.Timeout, ct);
                     if (pkt is null)
                     {
-                        if (++retries > MaxRetries) throw new TftpFailure("Timed out waiting for data", sendToClient: false);
+                        if (++retries > Retries) throw new TftpFailure("Timed out waiting for data", sendToClient: false);
                         await sock.SendAsync(lastAck, ct);
                         continue;
                     }
@@ -486,14 +496,28 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
         }
     }
 
-    /// <summary>Sends a packet and waits for the ACK of <paramref name="block"/>, retransmitting on timeout.
-    /// Duplicate (older) ACKs are ignored, avoiding the Sorcerer's Apprentice problem.</summary>
-    private static async Task<bool> SendAndWaitAckAsync(UdpClient sock, byte[] buf, int len, ushort block, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// Sends a packet and waits for the ACK of <paramref name="block"/>, resending it when the ACK is late.
+    /// The wait adapts to the measured round-trip time, so a lost packet on a slow link costs about two
+    /// round trips instead of the full retransmit time; each further resend of the same block waits twice
+    /// as long, up to the configured/negotiated retransmit time.
+    /// Duplicate (older) ACKs are ignored, avoiding the Sorcerer's Apprentice problem.
+    /// </summary>
+    private async Task<bool> SendAndWaitAckAsync(UdpClient sock, byte[] buf, int len, ushort block,
+        RetransmitTimer rto, TransferInfo t, CancellationToken ct)
     {
-        for (int attempt = 0; attempt <= MaxRetries; attempt++)
+        int retries = Retries;
+        var wait = rto.Current;
+        for (int attempt = 0; attempt <= retries; attempt++)
         {
+            if (attempt > 0)
+            {
+                t.Retransmits++;
+                wait = rto.Backoff(wait);
+            }
             await sock.SendAsync(buf.AsMemory(0, len), ct);
-            var deadline = DateTime.UtcNow + timeout;
+            var sent = DateTime.UtcNow;
+            var deadline = sent + wait;
             while (true)
             {
                 var remaining = deadline - DateTime.UtcNow;
@@ -503,10 +527,45 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
                 if (pkt.Length < 4) continue;
                 var op = BinaryPrimitives.ReadUInt16BigEndian(pkt);
                 if (op == OpError) throw new TftpFailure("Client aborted: " + ErrorText(pkt), sendToClient: false);
-                if (op == OpAck && BinaryPrimitives.ReadUInt16BigEndian(pkt.AsSpan(2)) == block) return true;
+                if (op == OpAck && BinaryPrimitives.ReadUInt16BigEndian(pkt.AsSpan(2)) == block)
+                {
+                    if (attempt == 0) // Karn's rule: only time packets that weren't resent
+                    {
+                        rto.Sample(DateTime.UtcNow - sent);
+                        t.RttMs = rto.SmoothedMs;
+                    }
+                    return true;
+                }
             }
         }
         return false;
+    }
+
+    /// <summary>Retransmission timeout in the style of TCP (RFC 6298): smoothed RTT + 4 × variation,
+    /// between 300 ms and the configured/negotiated maximum.</summary>
+    private sealed class RetransmitTimer(TimeSpan max)
+    {
+        private static readonly TimeSpan Min = TimeSpan.FromMilliseconds(300);
+        private double _srtt = -1, _rttvar;
+
+        public int? SmoothedMs => _srtt < 0 ? null : (int)Math.Round(_srtt);
+
+        /// <summary>Wait before the first resend of a packet.</summary>
+        public TimeSpan Current => _srtt < 0
+            ? Clamp(TimeSpan.FromSeconds(1))                       // nothing measured yet
+            : Clamp(TimeSpan.FromMilliseconds(_srtt + Math.Max(4 * _rttvar, 100)));
+
+        public TimeSpan Backoff(TimeSpan previous) => Clamp(previous * 2);
+
+        public void Sample(TimeSpan rtt)
+        {
+            double r = rtt.TotalMilliseconds;
+            if (_srtt < 0) { _srtt = r; _rttvar = r / 2; return; }
+            _rttvar = 0.75 * _rttvar + 0.25 * Math.Abs(_srtt - r);
+            _srtt = 0.875 * _srtt + 0.125 * r;
+        }
+
+        private TimeSpan Clamp(TimeSpan t) => t < Min ? (max < Min ? max : Min) : t > max ? max : t;
     }
 
     private static async Task<byte[]?> ReceiveAsync(UdpClient sock, TimeSpan timeout, CancellationToken ct)

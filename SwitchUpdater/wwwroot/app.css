@@ -184,6 +184,7 @@ details.advanced summary { cursor: pointer; font-weight: 600; font-size: 15px; m
 .cred-state.ok { color: var(--st-success); }
 .cred-state.missing { color: var(--st-warning); }
 .error { color: var(--st-failed); }
+.warn-text { color: var(--st-warning); font-weight: 600; }
 
 dialog { border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--text); padding: 20px 22px; width: 440px; }
 dialog::backdrop { background: rgba(0,0,0,.35); }

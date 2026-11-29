@@ -161,6 +161,8 @@ function renderTransfers() {
       <td>${t.direction === "Download" ? "Firmware ↓" : "Backup ↑"}</td>
       <td class="mono small">${esc(t.file)}</td>
       <td class="stage-col">${progressHtml(pct, t.bytes, t.total, cls)}</td>
+      <td class="num">${t.rttMs != null ? t.rttMs + " ms" : "—"}</td>
+      <td class="num">${t.retransmits ? `<span class="warn-text">${t.retransmits}</span>` : "0"}</td>
       <td title="${esc(t.error || "")}">${esc(t.state)}${t.error ? ": " + esc(t.error) : ""}</td>
     </tr>`;
   }).join("");
@@ -312,14 +314,24 @@ const GENERAL = [
   { k: "tftpAllowUploadsFromAnyHost", label: "Accept uploads from any host", t: "bool", hint: "Off: only switches in the current run may upload." },
   { k: "tftpServer", label: "TFTP address given to switches", t: "text", ph: "automatic: this server's address on the route to each switch",
     hint: "Set this if the switches must use a different address, or to use an external TFTP server." },
+  { k: "tftpRetransmitSeconds", label: "Longest wait before resending (seconds)", t: "int",
+    hint: "Unacknowledged blocks are resent after about two round trips (measured per transfer); each resend of the same block waits twice as long, up to this. A switch that negotiates its own timeout sets this limit instead." },
+  { k: "tftpRetries", label: "Resends of one block before giving up", t: "int", hint: "Raise it for links that drop packets or go quiet for a while." },
+  { k: "tftpMaxBlockSize", label: "Maximum block size (bytes)", t: "int",
+    hint: "512-1468. Lower it (e.g. 1200) if downloads stall over a VPN or a link with a small MTU." },
   { h: "Run" },
   { k: "maxConcurrentSubnets", label: "Subnets at a time", t: "int" },
   { k: "subnetPrefixLength", label: "Subnet prefix length (when not in list)", t: "int" },
-  { k: "commandTimeoutSeconds", label: "Command timeout (seconds)", t: "int" },
-  { k: "upgradeTimeoutMinutes", label: "Firmware download/upgrade timeout (minutes)", t: "int" },
+  { k: "logFolder", label: "Log folder", t: "text" },
+  { h: "Timeouts" },
+  { k: "sshConnectTimeoutSeconds", label: "SSH connect timeout (seconds)", t: "int",
+    hint: "Per attempt. The wait for the CLI prompt after login is twice this (at least 45s)." },
+  { k: "connectAttempts", label: "Connect attempts", t: "int", hint: "Wrong passwords are never retried." },
+  { k: "commandTimeoutSeconds", label: "Command timeout (seconds)", t: "int", hint: "Includes the configuration backup over TFTP." },
+  { k: "upgradeTimeoutMinutes", label: "Firmware download/upgrade timeout (minutes)", t: "int",
+    hint: "With the built-in TFTP server the clock is paused while the download is moving data, so this only needs to cover stalls, validation and the start of the reboot." },
   { k: "rebootInitialWaitSeconds", label: "Wait after reboot before polling (seconds)", t: "int" },
   { k: "rebootTimeoutMinutes", label: "Reboot timeout (minutes)", t: "int" },
-  { k: "logFolder", label: "Log folder", t: "text" },
   { h: "Steps" },
   { k: "doBackup", label: "Back up the configuration", t: "bool" },
   { k: "doPreCommands", label: "Run pre-update commands", t: "bool" },

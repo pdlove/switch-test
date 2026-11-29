@@ -74,7 +74,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 expectation.Finished += t => OnTransferFinished(e, t);
             }
 
-            s = await ConnectWithRetryAsync(e, profile, attempts: 3, ct);
+            s = await ConnectWithRetryAsync(e, profile, ct);
             await RunInitAsync(s, profile, vars, cmdTimeout, ct);
 
             // --- Fetching Switch Information: type, hostname, version, upgrade decision ---
@@ -193,6 +193,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
     private static void OnTransferProgress(SwitchEntry e, TransferInfo t)
     {
         if (t.Direction != TransferDirection.Download) return;
+        if (t.Bytes != e.TransferBytes) e.LastTransferActivityUtc = DateTime.UtcNow;
         e.TransferBytes = t.Bytes;
         e.TransferTotal = t.Total;
         e.Progress = t.Percent;
@@ -264,18 +265,24 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
 
     // ---------------- steps ----------------
 
-    private static async Task<SshSession> ConnectWithRetryAsync(SwitchEntry e, TypeProfile profile, int attempts, CancellationToken ct)
+    private TimeSpan ConnectTimeout => TimeSpan.FromSeconds(Math.Clamp(settings.SshConnectTimeoutSeconds, 5, 600));
+
+    private async Task<SshSession> ConnectWithRetryAsync(SwitchEntry e, TypeProfile profile, CancellationToken ct)
     {
+        int attempts = Math.Clamp(settings.ConnectAttempts, 1, 20);
         for (int i = 1; ; i++)
         {
             try
             {
-                return await SshSession.OpenAsync(e, profile, ct);
+                return await SshSession.OpenAsync(e, profile, ConnectTimeout, ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException and not LoginFailedException && i < attempts)
+            catch (Exception ex) when (ex is not OperationCanceledException and not LoginFailedException)
             {
-                e.Info($"Connect attempt {i} failed: {ex.Message}; retrying in 10s");
-                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                if (i >= attempts)
+                    throw new StepFailed($"Could not connect after {attempts} attempt(s): {ex.Message}" +
+                                         (ex is TimeoutException or Renci.SshNet.Common.SshOperationTimeoutException ? " (Settings → SSH connect timeout / Connect attempts)" : ""));
+                e.Info($"Connect attempt {i} of {attempts} failed: {ex.Message}; retrying in 15s");
+                await Task.Delay(TimeSpan.FromSeconds(15), ct);
             }
         }
     }
@@ -370,14 +377,28 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         var cmds = Commands(profile.UpgradeCommands, vars).ToList();
         if (cmds.Count == 0) throw new StepFailed("No upgrade commands configured");
 
+        const string setting = "Firmware download/upgrade timeout";
         var upgradeTimeout = TimeSpan.FromMinutes(Math.Max(1, settings.UpgradeTimeoutMinutes));
         e.EnterStage(Stage.DownloadingFile, vars["firmware"]);
         e.Progress = IntegratedTftp ? 0 : null;
 
+        // With the built-in TFTP server, time spent while the download is moving data doesn't count
+        // against the timeout, so a slow site only fails if the transfer actually stalls.
+        var paused = TimeSpan.Zero;
+        var lastCheck = DateTime.UtcNow;
+        Func<bool>? busy = IntegratedTftp ? () =>
+        {
+            var now = DateTime.UtcNow;
+            bool active = e.TransferActive;
+            if (active) paused += now - lastCheck;
+            lastCheck = now;
+            return active;
+        } : null;
+
         // All but the last command (e.g. CBS "boot system tftp://..." downloads and writes the image).
         foreach (var cmd in cmds.Take(cmds.Count - 1))
         {
-            var output = await s.RunAsync(cmd, upgradeTimeout, ct);
+            var output = await s.RunAsync(cmd, upgradeTimeout, ct, busy, setting);
             var err = FindError(output, profile);
             if (err is not null) throw new StepFailed($"Upgrade failed at '{cmd}': {err}");
         }
@@ -390,14 +411,18 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             e.EnterStage(Stage.RebootingForUpdate);
         }
         var deadline = DateTime.UtcNow + upgradeTimeout;
+        paused = TimeSpan.Zero;
+        lastCheck = DateTime.UtcNow;
+        var notRebooted = $"Switch did not reboot within {SshSession.FormatSpan(upgradeTimeout)} of the upgrade command" +
+                          (IntegratedTftp ? " (not counting time the download was progressing)" : "") + $" (Settings → {setting})";
         int start = s.Send(last);
         while (true)
         {
-            var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero) throw new StepFailed("Switch did not reboot after the upgrade command");
-            var r = await s.WaitAsync(start, remaining, probeWhenSilent: true, ct);
+            var remaining = deadline + paused - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero) throw new StepFailed(notRebooted);
+            var r = await s.WaitAsync(start, remaining, probeWhenSilent: true, ct, busy);
             if (r == WaitResult.Disconnected) break;
-            if (r == WaitResult.Timeout) throw new StepFailed("Switch did not reboot after the upgrade command");
+            if (r == WaitResult.Timeout) throw new StepFailed(notRebooted);
 
             // Prompt came back: either an error or the switch is about to reboot by itself.
             var err = FindError(s.TextFrom(start), profile);
@@ -421,7 +446,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             {
                 try
                 {
-                    var ns = await SshSession.OpenAsync(e, profile, ct);
+                    var ns = await SshSession.OpenAsync(e, profile, ConnectTimeout, ct);
                     e.Info("Switch is back online");
                     await RunInitAsync(ns, profile, vars, cmdTimeout, ct);
                     return ns;
@@ -432,7 +457,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 }
             }
             if (DateTime.UtcNow >= rebootDeadline)
-                throw new StepFailed($"Switch did not come back within {settings.RebootTimeoutMinutes} minutes");
+                throw new StepFailed($"Switch did not come back within {settings.RebootTimeoutMinutes} minutes (Settings → Reboot timeout)");
             await Task.Delay(TimeSpan.FromSeconds(15), ct);
         }
     }

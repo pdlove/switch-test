@@ -56,6 +56,15 @@ public sealed class SwitchEntry
     /// <summary>Firmware download progress 0-100 (only when the built-in TFTP server sees the transfer).</summary>
     public double? Progress { get => _progress; set => Set(ref _progress, value); }
     public long TransferBytes { get => _transferBytes; set => Set(ref _transferBytes, value); }
+    private long _lastTransferTicks;
+    /// <summary>When the built-in TFTP server last moved data for this switch's firmware download.</summary>
+    public DateTime LastTransferActivityUtc
+    {
+        get => new(Interlocked.Read(ref _lastTransferTicks), DateTimeKind.Utc);
+        set => Interlocked.Exchange(ref _lastTransferTicks, value.Ticks);
+    }
+    /// <summary>True while a firmware download is moving data (activity within the last minute).</summary>
+    public bool TransferActive => DateTime.UtcNow - LastTransferActivityUtc < TimeSpan.FromSeconds(60);
     public long? TransferTotal { get => _transferTotal; set => Set(ref _transferTotal, value); }
     public DateTime? StartedAt { get => _startedAt; set => Set(ref _startedAt, value); }
     public DateTime? FinishedAt { get => _finishedAt; set => Set(ref _finishedAt, value); }
@@ -98,6 +107,7 @@ public sealed class SwitchEntry
         Progress = null;
         TransferBytes = 0;
         TransferTotal = null;
+        LastTransferActivityUtc = default;
         StartedAt = FinishedAt = null;
         ClearLog();
     }

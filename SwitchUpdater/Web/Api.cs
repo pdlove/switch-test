@@ -131,6 +131,12 @@ public static class Api
         if (s.TftpPort is < 1 or > 65535) return "TFTP port must be 1-65535";
         if (s.MaxConcurrentSubnets is < 1 or > 256) return "Subnets at a time must be 1-256";
         if (s.SubnetPrefixLength is < 0 or > 32) return "Prefix length must be 0-32";
+        if (s.TftpMaxBlockSize is < 512 or > 1468) return "TFTP maximum block size must be 512-1468";
+        if (s.TftpRetransmitSeconds is < 1 or > 255) return "TFTP retransmit time must be 1-255 seconds";
+        if (s.TftpRetries is < 1 or > 100) return "TFTP retransmissions must be 1-100";
+        if (s.SshConnectTimeoutSeconds is < 5 or > 600) return "SSH connect timeout must be 5-600 seconds";
+        if (s.ConnectAttempts is < 1 or > 20) return "Connect attempts must be 1-20";
+        if (s.CommandTimeoutSeconds < 10) return "Command timeout must be at least 10 seconds";
         if (string.IsNullOrWhiteSpace(s.TftpRootFolder) || string.IsNullOrWhiteSpace(s.TftpBackupFolder)) return "TFTP folders are required";
         if (s.FortiSwitch is null || s.CiscoCbs is null) return "Profiles missing";
         foreach (var p in new[] { s.FortiSwitch, s.CiscoCbs })
@@ -182,7 +188,7 @@ public static class Api
                 backups = tftp.BackupFolder,
                 transfers = tftp.Transfers.Select(t => new
                 {
-                    t.Id, t.Client, t.File, t.Direction, t.Bytes, t.Total, t.Percent, t.State, t.Error, t.SwitchName,
+                    t.Id, t.Client, t.File, t.Direction, t.Bytes, t.Total, t.Percent, t.State, t.Error, t.SwitchName, t.Retransmits, t.RttMs,
                     started = t.StartedAt,
                     seconds = ((t.FinishedAt ?? DateTime.Now) - t.StartedAt).TotalSeconds,
                 }),

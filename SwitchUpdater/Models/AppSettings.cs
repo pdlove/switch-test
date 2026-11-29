@@ -14,6 +14,12 @@ public sealed class AppSettings
     public string TftpBackupFolder { get; set; } = Path.Combine(DataFolder, "backups");
     /// <summary>Accept uploads from any address, not only from switches in the current run.</summary>
     public bool TftpAllowUploadsFromAnyHost { get; set; }
+    /// <summary>Largest block size granted to clients that ask for one. Lower it for links with a small MTU (VPNs).</summary>
+    public int TftpMaxBlockSize { get; set; } = 1468;
+    /// <summary>Retransmit after this many seconds without an answer (unless the client negotiates its own timeout).</summary>
+    public int TftpRetransmitSeconds { get; set; } = 5;
+    /// <summary>Retransmissions of the same packet before a transfer is given up.</summary>
+    public int TftpRetries { get; set; } = 10;
     public int MaxConcurrentSubnets { get; set; } = 4;
     /// <summary>Prefix length used to work out a switch's subnet when the list doesn't give one.</summary>
     public int SubnetPrefixLength { get; set; } = 24;
@@ -25,6 +31,8 @@ public sealed class AppSettings
     public bool SkipIfOnTargetVersion { get; set; } = true;
     public bool AbortOnPreCommandError { get; set; } = true;
 
+    public int SshConnectTimeoutSeconds { get; set; } = 30;
+    public int ConnectAttempts { get; set; } = 3;
     public int CommandTimeoutSeconds { get; set; } = 120;
     public int UpgradeTimeoutMinutes { get; set; } = 30;
     public int RebootInitialWaitSeconds { get; set; } = 90;

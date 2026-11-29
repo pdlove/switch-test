@@ -59,8 +59,11 @@ public sealed partial class SshSession : IDisposable
 
     private enum EscState { None, Esc, Csi, Charset, Osc }
 
-    private SshSession(SwitchEntry entry, TypeProfile profile)
+    private readonly TimeSpan _connectTimeout;
+
+    private SshSession(SwitchEntry entry, TypeProfile profile, TimeSpan connectTimeout)
     {
+        _connectTimeout = connectTimeout;
         _entry = entry;
         _profile = profile;
         _host = entry.Host;
@@ -73,9 +76,9 @@ public sealed partial class SshSession : IDisposable
     public bool IsClosed => _closed || _client is not { IsConnected: true };
 
     /// <summary>Connects, logs in (including the CBS in-shell "User Name:" login) and waits for the CLI prompt.</summary>
-    public static async Task<SshSession> OpenAsync(SwitchEntry entry, TypeProfile profile, CancellationToken ct)
+    public static async Task<SshSession> OpenAsync(SwitchEntry entry, TypeProfile profile, TimeSpan connectTimeout, CancellationToken ct)
     {
-        var s = new SshSession(entry, profile);
+        var s = new SshSession(entry, profile, connectTimeout);
         try
         {
             await s.ConnectAsync(ct);
@@ -98,7 +101,7 @@ public sealed partial class SshSession : IDisposable
         var info = new Renci.SshNet.ConnectionInfo(_host, _port, _profile.Username,
             new PasswordAuthenticationMethod(_profile.Username, _profile.Password), kbd)
         {
-            Timeout = TimeSpan.FromSeconds(15),
+            Timeout = _connectTimeout,
         };
 
         _entry.Info($"Connecting to {_host}:{_port} as '{_profile.Username}'");
@@ -136,11 +139,12 @@ public sealed partial class SshSession : IDisposable
 
         // Scan from the very start of the session; press Enter if nothing shows up for a few seconds.
         const int start = 0;
-        var r = await WaitCoreAsync(start, TimeSpan.FromSeconds(45), login: true, probeWhenSilent: false, ct, pokeAfter: TimeSpan.FromSeconds(4));
+        var loginWait = TimeSpan.FromSeconds(Math.Max(45, _connectTimeout.TotalSeconds * 2));
+        var r = await WaitCoreAsync(start, loginWait, login: true, probeWhenSilent: false, ct, pokeAfter: TimeSpan.FromSeconds(4), busy: null);
         if (r == WaitResult.Disconnected)
             throw new LoginFailedException("Connection closed during login (wrong credentials?)");
         if (r == WaitResult.Timeout)
-            throw new InvalidOperationException("No CLI prompt after login");
+            throw new TimeoutException($"No CLI prompt within {loginWait.TotalSeconds:0}s after login (Settings → SSH connect timeout)");
 
         // Lock the prompt regex to this device's hostname so command output can't be mistaken for a prompt.
         var promptLine = LastLine(TextFrom(start));
@@ -272,14 +276,17 @@ public sealed partial class SshSession : IDisposable
     }
 
     /// <summary>Runs a command and returns its output (without the echo and the trailing prompt).</summary>
-    public async Task<string> RunAsync(string command, TimeSpan timeout, CancellationToken ct)
+    public async Task<string> RunAsync(string command, TimeSpan timeout, CancellationToken ct,
+        Func<bool>? busy = null, string timeoutSetting = "Command timeout")
     {
         int start = Send(command);
-        var r = await WaitAsync(start, timeout, probeWhenSilent: false, ct);
+        var r = await WaitAsync(start, timeout, probeWhenSilent: false, ct, busy);
         if (r == WaitResult.Disconnected) throw new InvalidOperationException($"Connection lost while running '{command}'");
-        if (r == WaitResult.Timeout) throw new TimeoutException($"Timed out after {timeout.TotalSeconds:0}s waiting for '{command}'");
+        if (r == WaitResult.Timeout) throw new TimeoutException($"Timed out after {FormatSpan(timeout)} waiting for '{command}' (Settings → {timeoutSetting})");
         return StripEchoAndPrompt(TextFrom(start));
     }
+
+    public static string FormatSpan(TimeSpan t) => t.TotalSeconds < 120 ? $"{t.TotalSeconds:0}s" : $"{t.TotalMinutes:0} min";
 
     private static string StripEchoAndPrompt(string text)
     {
@@ -293,13 +300,16 @@ public sealed partial class SshSession : IDisposable
     /// Waits until the prompt reappears after <paramref name="start"/>, the connection closes, or the timeout hits.
     /// With <paramref name="probeWhenSilent"/>, long silences are checked with TCP connects to the SSH port,
     /// so a switch that rebooted without closing the TCP session is still detected.
+    /// While <paramref name="busy"/> returns true (e.g. the TFTP download is moving data), the timeout clock is
+    /// paused and no probes are made, so slow links only fail when they actually stall.
     /// </summary>
-    public Task<WaitResult> WaitAsync(int start, TimeSpan timeout, bool probeWhenSilent, CancellationToken ct)
-        => WaitCoreAsync(start, timeout, login: false, probeWhenSilent, ct, pokeAfter: null);
+    public Task<WaitResult> WaitAsync(int start, TimeSpan timeout, bool probeWhenSilent, CancellationToken ct, Func<bool>? busy = null)
+        => WaitCoreAsync(start, timeout, login: false, probeWhenSilent, ct, pokeAfter: null, busy);
 
     private async Task<WaitResult> WaitCoreAsync(int start, TimeSpan timeout, bool login, bool probeWhenSilent,
-        CancellationToken ct, TimeSpan? pokeAfter)
+        CancellationToken ct, TimeSpan? pokeAfter, Func<bool>? busy)
     {
+        var lastTick = DateTime.UtcNow;
         var deadline = DateTime.UtcNow + timeout;
         var began = DateTime.UtcNow;
         int scanFrom = start;
@@ -378,6 +388,9 @@ public sealed partial class SshSession : IDisposable
             }
 
             if (_closed) return WaitResult.Disconnected;
+            bool isBusy = busy?.Invoke() == true;
+            if (isBusy) deadline += now - lastTick; // pause the clock while there is progress
+            lastTick = now;
             if (now >= deadline) return WaitResult.Timeout;
 
             if (pokeAfter is { } p && !poked && now - began >= p && now - lastData >= p)
@@ -386,11 +399,11 @@ public sealed partial class SshSession : IDisposable
                 Write("\r");
             }
 
-            if (probeWhenSilent && now - lastData > TimeSpan.FromSeconds(45) && now - lastProbe > TimeSpan.FromSeconds(30))
+            if (probeWhenSilent && !isBusy && now - lastData > TimeSpan.FromSeconds(45) && now - lastProbe > TimeSpan.FromSeconds(30))
             {
                 lastProbe = now;
                 if (await TcpProbeAsync(_host, _port, ct)) failedProbes = 0;
-                else if (++failedProbes >= 2)
+                else if (++failedProbes >= 3) // a congested link can drop a probe or two
                 {
                     _entry.Info("SSH port no longer answering; assuming the switch is rebooting");
                     return WaitResult.Disconnected;
@@ -407,7 +420,7 @@ public sealed partial class SshSession : IDisposable
         {
             using var tcp = new TcpClient();
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            cts.CancelAfter(TimeSpan.FromSeconds(10));
             await tcp.ConnectAsync(host, port, cts.Token);
             return true;
         }

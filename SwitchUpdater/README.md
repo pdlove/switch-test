@@ -40,8 +40,19 @@ dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=tru
   Names are restricted to letters, digits, `.`, `_` and `-`, existing files are never overwritten, and the folder is never served back over TFTP.
 - **Supported options:** the `blksize`, `tsize` and `timeout` options, and block-number rollover, so images over 32 MB work.
 - **Progress:** firmware download progress (%) appears on each switch. The transfer is matched by the switch's IP address, or by file name if the switch connects from another address.
+- **Slow or lossy links:** a block that isn't acknowledged is sent again after about two measured round trips,
+  with the wait doubling on each further resend up to the "longest wait" setting. The TFTP transfers table shows each transfer's round-trip time and how many blocks were resent.
+  Settings → Built-in TFTP server also has the resend limit and a maximum block size; lower the block size (e.g. 1200) if downloads stall over a VPN.
 - **TFTP address given to switches:** leave it empty to use this server's address on the route to each switch.
   Set it explicitly to override that, or when using an external TFTP server (progress and backup checks are then unavailable).
+
+## Timeouts (Settings tab)
+- **SSH connect timeout / Connect attempts:** per connection attempt; wrong passwords are never retried.
+- **Command timeout:** every ordinary command, including the configuration backup.
+- **Firmware download/upgrade timeout:** with the built-in TFTP server, time during which the download is moving data isn't counted,
+  so slow sites only fail if the transfer actually stalls.
+- **Reboot timeout:** how long to wait for the switch to come back.
+- Timeout errors name the setting to raise.
 
 ## Stages per switch
 1. **Starting**: SSH login (handles the CBS in-shell `User Name:`/`Password:` prompts and the Forti login banner)

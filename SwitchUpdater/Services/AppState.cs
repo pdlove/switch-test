@@ -46,6 +46,7 @@ public sealed class AppState
             Settings = incoming;
             Save();
             if (tftpChanged) _tftp.Configure(Settings);
+            else _tftp.UseSettings(Settings); // timing settings apply without a restart
             if (prefixChanged) ApplyListLocked(Settings.SwitchListText);
             ChangeTracker.Bump();
             return null;
