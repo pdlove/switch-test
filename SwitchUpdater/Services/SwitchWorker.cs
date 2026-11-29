@@ -81,22 +81,14 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             e.EnterStage(Stage.FetchingSwitchInformation);
             var identifyOutput = await VerifyTypeAsync(s, e, profile, cmdTimeout, ct);
 
-            if (hostname.Length == 0)
+            if (hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is { } learned)
             {
-                hostname = ReadHostname(identifyOutput, profile, s);
-                if (hostname.Length > 0)
-                {
-                    e.Info($"Hostname: {hostname}");
-                    e.Hostname = hostname;
-                    if (!e.NameFromList) e.Name = name = hostname;
-                    if (expectation is not null) expectation.SwitchName = name;
-                    vars["name"] = SafeFileName(name);
-                    vars["hostname"] = SafeFileName(hostname);
-                    vars["backupfile"] = Expand(profile.BackupFileName, vars);
-                    expectation?.AddFile(vars["backupfile"]);
-                    if (settings.DoBackup) e.BackupFile = vars["backupfile"];
-                }
-                else e.Info("Could not determine the hostname");
+                hostname = learned;
+                name = e.Name;
+                if (expectation is not null) expectation.SwitchName = name;
+                vars["backupfile"] = Expand(profile.BackupFileName, vars);
+                expectation?.AddFile(vars["backupfile"]);
+                if (settings.DoBackup) e.BackupFile = vars["backupfile"];
             }
 
             var before = await ReadVersionAsync(s, profile, cmdTimeout, ct,
@@ -183,6 +175,106 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         {
             s?.Dispose();
             expectation?.Dispose();
+            e.FinishedAt = DateTime.Now;
+            SaveLog(e, name);
+        }
+    }
+
+    // ---------------- script ("Run script on selected") ----------------
+
+    /// <summary>
+    /// Starting → Fetching Switch Information (type check, hostname) → Running Script [→ Waiting for Reboot].
+    /// The connection closing during the last command (e.g. "execute reboot") counts as success.
+    /// Any command reporting an error stops the script for that switch.
+    /// </summary>
+    public async Task RunScriptAsync(SwitchEntry e, ScriptJob job, CancellationToken ct)
+    {
+        var profile = settings.Profile(e.Type);
+        string name = e.Name;
+        var now = DateTime.Now;
+        var vars = new Dictionary<string, string>
+        {
+            ["tftp"] = settings.TftpServer.Trim(),
+            ["name"] = SafeFileName(name),
+            ["hostname"] = SafeFileName(e.Hostname.Length > 0 ? e.Hostname : name),
+            ["host"] = e.Host,
+            ["date"] = now.ToString("yyyyMMdd"),
+            ["time"] = now.ToString("HHmmss"),
+            ["type"] = e.Type == SwitchType.FortiSwitch ? "fortiswitch" : "cbs",
+            ["firmware"] = (e.Firmware ?? profile.FirmwareFile).Trim(),
+        };
+
+        e.StartedAt = DateTime.Now;
+        e.FinishedAt = null;
+        e.Status = SwitchStatus.Running;
+        e.EnterStage(Stage.Starting);
+
+        var cmdTimeout = TimeSpan.FromSeconds(Math.Max(10, settings.CommandTimeoutSeconds));
+        SshSession? s = null;
+        try
+        {
+            if (vars["tftp"].Length == 0 && IntegratedTftp)
+                vars["tftp"] = LocalAddressToward(await ResolveAsync(e.Host, ct)) ?? "";
+
+            s = await ConnectWithRetryAsync(e, profile, ct);
+            await RunInitAsync(s, profile, vars, cmdTimeout, ct);
+
+            e.EnterStage(Stage.FetchingSwitchInformation);
+            var identifyOutput = await VerifyTypeAsync(s, e, profile, cmdTimeout, ct);
+            if (e.Hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is not null)
+                name = e.Name;
+
+            e.EnterStage(Stage.RunningScript);
+            var cmds = Commands(job.Commands, vars).ToList();
+            DateTime? closedAt = null;
+            for (int i = 0; i < cmds.Count; i++)
+            {
+                var cmd = cmds[i];
+                int start = s.Send(cmd);
+                var r = await s.WaitAsync(start, cmdTimeout, probeWhenSilent: true, ct);
+                if (r == WaitResult.Timeout && !await SshSession.TcpProbeAsync(e.Host, e.Port, ct))
+                    r = WaitResult.Disconnected; // went quiet and stopped answering: rebooting
+                if (r == WaitResult.Timeout)
+                    throw new StepFailed($"Timed out after {SshSession.FormatSpan(cmdTimeout)} waiting for '{cmd}' (Settings → Command timeout)");
+                if (r == WaitResult.Disconnected)
+                {
+                    if (i < cmds.Count - 1)
+                        throw new StepFailed($"Connection closed after '{cmd}'; {cmds.Count - 1 - i} command(s) not run");
+                    e.Info($"Connection closed after '{cmd}' (switch is rebooting)");
+                    closedAt = DateTime.Now;
+                    break;
+                }
+                var err = FindError(s.TextFrom(start), profile);
+                if (err is not null) throw new StepFailed($"'{cmd}': {err}");
+            }
+
+            string done = closedAt is null ? "Script completed" : "Script completed; switch is rebooting";
+            if (closedAt is not null && job.WaitForReboot)
+            {
+                s.Dispose();
+                s = null;
+                e.EnterStage(Stage.WaitingForReboot);
+                s = await WaitUntilBackAsync(e, profile, vars, cmdTimeout, ct);
+                var down = DateTime.Now - closedAt.Value;
+                done = $"Rebooted, back online after {down.ToString(down.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss")}";
+            }
+            else if (job.WaitForReboot)
+            {
+                done = "Script completed (the switch did not disconnect)";
+            }
+            e.Finish(SwitchStatus.Success, done);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            e.Finish(SwitchStatus.Cancelled, $"Aborted by user during {e.Stage.Text()}");
+        }
+        catch (Exception ex)
+        {
+            e.Finish(SwitchStatus.Failed, ex is StepFailed ? ex.Message : $"{ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            s?.Dispose();
             e.FinishedAt = DateTime.Now;
             SaveLog(e, name);
         }
@@ -337,6 +429,23 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             : $"Expected {e.Type.Text()} but '{profile.IdentifyCommand}' output did not match{who}");
     }
 
+    /// <summary>Reads the hostname on first connection; updates the entry's name (unless the list gave one) and the vars.</summary>
+    private static string? LearnHostname(SwitchEntry e, SshSession s, string? identifyOutput, TypeProfile profile, Dictionary<string, string> vars)
+    {
+        var hostname = ReadHostname(identifyOutput, profile, s);
+        if (hostname.Length == 0)
+        {
+            e.Info("Could not determine the hostname");
+            return null;
+        }
+        e.Info($"Hostname: {hostname}");
+        e.Hostname = hostname;
+        if (!e.NameFromList) e.Name = hostname;
+        vars["name"] = SafeFileName(e.Name);
+        vars["hostname"] = SafeFileName(hostname);
+        return hostname;
+    }
+
     private static string ReadHostname(string? identifyOutput, TypeProfile profile, SshSession s)
     {
         if (identifyOutput is not null && !string.IsNullOrWhiteSpace(profile.HostnamePattern))
@@ -433,7 +542,13 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
 
         s.Dispose();
         if (e.Stage != Stage.RebootingForUpdate) e.EnterStage(Stage.RebootingForUpdate);
+        return await WaitUntilBackAsync(e, profile, vars, cmdTimeout, ct);
+    }
 
+    /// <summary>After a reboot: waits, then polls until SSH login works again. Returns the new session.</summary>
+    private async Task<SshSession> WaitUntilBackAsync(SwitchEntry e, TypeProfile profile,
+        Dictionary<string, string> vars, TimeSpan cmdTimeout, CancellationToken ct)
+    {
         var initialWait = TimeSpan.FromSeconds(Math.Max(0, settings.RebootInitialWaitSeconds));
         e.Info($"Waiting {initialWait.TotalSeconds:0}s before polling");
         await Task.Delay(initialWait, ct);

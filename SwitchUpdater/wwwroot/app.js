@@ -51,6 +51,8 @@ function progressHtml(pct, bytes, total, cls = "") {
 let state = null;
 let settings = null;
 let selectedId = null;
+const ticked = new Set();     // switches ticked for "Run script on selected"
+let lastTicked = null;        // anchor for shift-click ranges
 
 // ---------------------------------------------------------------- tabs
 function showTab(name) {
@@ -86,6 +88,8 @@ function render() {
   $("#abortBtn").disabled = !running;
   $("#retryBtn").disabled = running;
   $("#resetBtn").disabled = running;
+  $("#scriptBtn").disabled = running || ticked.size === 0;
+  $("#scriptBtn").textContent = ticked.size ? `Run script on ${ticked.size} selected…` : "Run script on selected…";
   $("#subnetsInput").disabled = running;
   $$("[data-quick]").forEach(cb => (cb.disabled = running));
   $$("fieldset.lockable").forEach(f => (f.disabled = running));
@@ -129,8 +133,14 @@ function stageCell(s) {
 }
 
 function renderSwitches() {
+  const ids = new Set(state.switches.map(s => s.id));
+  for (const id of [...ticked]) if (!ids.has(id)) ticked.delete(id); // list was re-applied
+  const all = $("#selAll");
+  all.checked = ticked.size > 0 && ticked.size === state.switches.length;
+  all.indeterminate = ticked.size > 0 && ticked.size < state.switches.length;
   const rows = state.switches.map(s => `
-    <tr data-id="${s.id}" class="${s.id === selectedId ? "selected" : ""}">
+    <tr data-id="${s.id}" class="${s.id === selectedId ? "selected" : ""} ${ticked.has(s.id) ? "ticked" : ""}">
+      <td class="sel"><input type="checkbox" data-tick="${s.id}" ${ticked.has(s.id) ? "checked" : ""}></td>
       <td><span class="pill ${s.status}">${s.status}</span></td>
       <td>${esc(s.name)}</td>
       <td class="mono small">${esc(s.host)}</td>
@@ -171,9 +181,70 @@ function renderTransfers() {
 }
 
 $("#switchTable tbody").addEventListener("click", e => {
+  const cb = e.target.closest("[data-tick]");
+  if (cb) {
+    const id = Number(cb.dataset.tick);
+    const order = state.switches.map(s => s.id);
+    if (e.shiftKey && lastTicked != null && order.includes(lastTicked)) {
+      // shift-click: set the whole range to this box's new state
+      const [a, b] = [order.indexOf(lastTicked), order.indexOf(id)].sort((x, y) => x - y);
+      for (const i of order.slice(a, b + 1)) cb.checked ? ticked.add(i) : ticked.delete(i);
+    } else {
+      cb.checked ? ticked.add(id) : ticked.delete(id);
+    }
+    lastTicked = id;
+    render();
+    return;
+  }
+  if (e.target.closest("td.sel")) return;
   const tr = e.target.closest("tr[data-id]");
   if (tr) select(Number(tr.dataset.id));
 });
+$("#selAll").addEventListener("change", e => {
+  ticked.clear();
+  if (e.target.checked) state.switches.forEach(s => ticked.add(s.id));
+  render();
+});
+
+// ---------------------------------------------------------------- run script on selected
+$("#scriptBtn").addEventListener("click", () => {
+  const sel = state.switches.filter(s => ticked.has(s.id));
+  if (!sel.length) return;
+  const names = sel.map(s => s.name || s.host);
+  $("#scriptTargets").textContent = `${sel.length} switch${sel.length > 1 ? "es" : ""}: ` +
+    (names.length > 8 ? names.slice(0, 8).join(", ") + `, and ${names.length - 8} more` : names.join(", "));
+  const types = [...new Set(sel.map(s => s.typeText))];
+  $("#scriptMixed").hidden = types.length < 2;
+  $("#scriptMixed").textContent = `The selection mixes ${types.join(" and ")} switches, which use different commands (e.g. FortiSwitch "execute reboot", CBS "reload").`;
+  $("#scriptText").value = settings?.scriptText ?? "execute reboot";
+  $("#scriptWait").checked = !!settings?.scriptWaitForReboot;
+  $("#scriptDialog").showModal();
+  $("#scriptText").focus();
+});
+$("#scriptCancel").addEventListener("click", () => $("#scriptDialog").close());
+$("#scriptForm").addEventListener("submit", e => {
+  e.preventDefault();
+  if (!$("#scriptText").value.trim()) { toast("Enter at least one command.", true); return; }
+  $("#scriptDialog").close();
+  runScript();
+});
+
+async function runScript(credentials) {
+  const body = {
+    ids: [...ticked],
+    script: $("#scriptText").value,
+    waitForReboot: $("#scriptWait").checked,
+    credentials: credentials ?? [],
+  };
+  try {
+    await api("POST", "/api/script", body);
+    if (settings) { settings.scriptText = body.script; settings.scriptWaitForReboot = body.waitForReboot; }
+    toast(`Script started on ${body.ids.length} switch${body.ids.length > 1 ? "es" : ""}`);
+  } catch (e) {
+    if (e.status === 409 && e.data?.missing) askPasswords(e.data.missing, runScript);
+    else toast(e.message, true);
+  }
+}
 
 // ---------------------------------------------------------------- detail + log
 let log = { id: null, gen: -1, next: 0, busy: false };
@@ -257,12 +328,14 @@ async function startRun(credentials) {
     await api("POST", "/api/start", { credentials: credentials ?? [] });
     toast("Run started");
   } catch (e) {
-    if (e.status === 409 && e.data?.missing) askPasswords(e.data.missing);
+    if (e.status === 409 && e.data?.missing) askPasswords(e.data.missing, startRun);
     else toast(e.message, true);
   }
 }
 
-function askPasswords(missing) {
+let afterPasswords = startRun;
+function askPasswords(missing, then) {
+  afterPasswords = then;
   const fields = $("#pwFields");
   fields.innerHTML = missing.map(m => `
     <h4>${esc(m.name)}</h4>
@@ -285,7 +358,7 @@ $("#pwForm").addEventListener("submit", e => {
   const list = Object.values(creds);
   if (list.some(c => !c.password)) { $("#pwError").hidden = false; return; }
   $("#pwDialog").close();
-  startRun(list);
+  afterPasswords(list);
 });
 
 // ---------------------------------------------------------------- switch list

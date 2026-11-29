@@ -31,6 +31,8 @@ public enum Stage
     RebootingForUpdate,
     VerifyingVersion,
     RunningPostCommands,
+    RunningScript,
+    WaitingForReboot,
     Done,
 }
 
@@ -48,6 +50,8 @@ public static class EnumText
         Stage.RebootingForUpdate => "Rebooting for update",
         Stage.VerifyingVersion => "Verifying Version",
         Stage.RunningPostCommands => "Running Post Commands",
+        Stage.RunningScript => "Running Script",
+        Stage.WaitingForReboot => "Waiting for Reboot",
         Stage.Done => "Done",
         _ => s.ToString(),
     };

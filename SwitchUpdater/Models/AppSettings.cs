@@ -38,6 +38,10 @@ public sealed class AppSettings
     public int RebootInitialWaitSeconds { get; set; } = 90;
     public int RebootTimeoutMinutes { get; set; } = 20;
 
+    /// <summary>Last script sent with "Run script on selected" (remembered for next time).</summary>
+    public string ScriptText { get; set; } = "execute reboot";
+    public bool ScriptWaitForReboot { get; set; }
+
     public string LogFolder { get; set; } = Path.Combine(DataFolder, "logs");
 
     public string SwitchListText { get; set; } = "# host, type (fortiswitch|cbs), name (optional), firmware file (optional), subnet (optional)\n" +

@@ -33,6 +33,7 @@
       <span class="sep"></span>
       <button id="retryBtn">Retry failed</button>
       <button id="resetBtn">Reset all</button>
+      <button id="scriptBtn" title="Send the same commands to the ticked switches">Run script on selected…</button>
       <span class="sep"></span>
       <label class="inline">Subnets at a time <input id="subnetsInput" type="number" min="1" max="256"></label>
       <span class="sep"></span>
@@ -49,6 +50,7 @@
           <table class="grid" id="switchTable">
             <thead>
               <tr>
+                <th class="sel"><input type="checkbox" id="selAll" title="Select all / none"></th>
                 <th>Status</th><th>Name</th><th>Host</th><th>Type</th><th>Subnet</th>
                 <th class="stage-col">Stage</th><th>Before</th><th>After</th><th>Time</th><th>Message</th>
               </tr>
@@ -156,6 +158,24 @@
     <div class="toolbar right">
       <button type="button" id="pwCancel">Cancel</button>
       <button type="submit" class="primary">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="scriptDialog" class="wide">
+  <form method="dialog" id="scriptForm">
+    <h3>Run script on selected switches</h3>
+    <p id="scriptTargets" class="help"></p>
+    <p id="scriptMixed" class="help warn-text" hidden></p>
+    <textarea id="scriptText" class="mono" spellcheck="false" rows="6"></textarea>
+    <p class="help small">One command per line; # lines are ignored. Placeholders like {hostname} work.
+      (y/n) questions are answered automatically. The connection closing during the last command (a reboot) counts as success.
+      A command that reports an error stops the script on that switch. Subnets are handled as in an update run.</p>
+    <label class="inline"><input type="checkbox" id="scriptWait"> Wait for each switch to come back online</label>
+    <p class="help small">Slower, but a failed reboot shows up as failed, and the next switch in the same subnet only starts after the previous one is back.</p>
+    <div class="toolbar right">
+      <button type="button" id="scriptCancel">Cancel</button>
+      <button type="submit" class="primary" id="scriptRun">Run</button>
     </div>
   </form>
 </dialog>

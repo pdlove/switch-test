@@ -46,6 +46,16 @@ dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=tru
 - **TFTP address given to switches:** leave it empty to use this server's address on the route to each switch.
   Set it explicitly to override that, or when using an external TFTP server (progress and backup checks are then unavailable).
 
+## Run a script on selected switches
+Tick switches in the Run table (shift-click ticks a range, the header box ticks all), then **Run script on N selected…**.
+- **Commands:** one per line, e.g. `execute reboot` (FortiSwitch) or `reload` (CBS). (y/n) prompts are answered and `{hostname}`-style placeholders work.
+- **Order:** the same subnet scheduling as an update run applies. The type check runs first, so a wrong-type entry never gets the commands.
+- **Errors:** a command that reports an error stops the script on that switch.
+  The connection closing during the last command (a reboot) counts as success.
+- **Wait for each switch to come back online (optional):** polls until SSH login works again, using the reboot timeout setting.
+  The next switch in the same subnet then only starts once the previous one is back.
+- **Status and logs:** the selected switches' status is reset for the script run. Logs go to a run folder ending in `_script`.
+
 ## Timeouts (Settings tab)
 - **SSH connect timeout / Connect attempts:** per connection attempt; wrong passwords are never retried.
 - **Command timeout:** every ordinary command, including the configuration backup.

@@ -4,13 +4,17 @@ using SwitchUpdater.Services.Tftp;
 
 namespace SwitchUpdater.Services;
 
+/// <summary>Commands sent to the selected switches instead of the update workflow.</summary>
+public sealed record ScriptJob(string Commands, bool WaitForReboot);
+
 /// <summary>
 /// Schedules switches so that at most N subnets are worked on at once and
 /// never more than one switch per subnet at the same time.
 /// </summary>
-public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp)
+public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJob? script = null)
 {
-    public string RunLogFolder { get; } = Path.Combine(settings.LogFolder, DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
+    public string RunLogFolder { get; } = Path.Combine(settings.LogFolder,
+        DateTime.Now.ToString("yyyy-MM-dd_HHmmss") + (script is null ? "" : "_script"));
 
     /// <param name="abort">Cancels running switches immediately.</param>
     /// <param name="stopNew">Lets running switches finish but starts no new ones.</param>
@@ -48,7 +52,7 @@ public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp)
                 foreach (var e in group)
                 {
                     if (abort.IsCancellationRequested || stopNew.IsCancellationRequested) { Unqueue(e); continue; }
-                    await Task.Run(() => worker.RunAsync(e, abort));
+                    await Task.Run(() => script is null ? worker.RunAsync(e, abort) : worker.RunScriptAsync(e, script, abort));
                 }
             }
             finally

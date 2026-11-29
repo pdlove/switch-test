@@ -14,6 +14,7 @@ public static class Api
     public record ListRequest(string Text);
     public record Credential(SwitchType Type, string? Username, string Password);
     public record StartRequest(List<Credential>? Credentials);
+    public record ScriptRequest(List<int>? Ids, string? Script, bool WaitForReboot, List<Credential>? Credentials);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -115,6 +116,24 @@ public static class Api
                     missing = st.MissingPasswords().Select(t => new { type = t, name = t.Text(), username = st.Settings.Profile(t).Username }),
                 }, Json, statusCode: StatusCodes.Status409Conflict),
                 AppState.StartResult.NothingPending => Results.BadRequest(new { error = "Nothing pending. Use Reset all or Retry failed first." }),
+                _ => Results.BadRequest(new { error = "A run is already in progress." }),
+            };
+        });
+        api.MapPost("/script", (ScriptRequest req, AppState st) =>
+        {
+            foreach (var c in req.Credentials ?? [])
+                if (!string.IsNullOrEmpty(c.Password)) st.SetCredentials(c.Type, c.Username, c.Password);
+            var ids = req.Ids ?? [];
+            return st.StartScript(ids, req.Script ?? "", req.WaitForReboot) switch
+            {
+                AppState.StartResult.Started => Results.Ok(),
+                AppState.StartResult.PasswordsMissing => Results.Json(new
+                {
+                    error = "Passwords required",
+                    missing = st.MissingPasswords(st.ByIds(ids)).Select(t => new { type = t, name = t.Text(), username = st.Settings.Profile(t).Username }),
+                }, Json, statusCode: StatusCodes.Status409Conflict),
+                AppState.StartResult.NoSelection => Results.BadRequest(new { error = "No switches selected." }),
+                AppState.StartResult.NoCommands => Results.BadRequest(new { error = "The script has no commands." }),
                 _ => Results.BadRequest(new { error = "A run is already in progress." }),
             };
         });

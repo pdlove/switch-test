@@ -40,6 +40,8 @@ public sealed class AppState
             incoming.FortiSwitch.Password = Settings.FortiSwitch.Password;
             incoming.CiscoCbs.Password = Settings.CiscoCbs.Password;
             incoming.SwitchListText = Settings.SwitchListText;
+            incoming.ScriptText = Settings.ScriptText;
+            incoming.ScriptWaitForReboot = Settings.ScriptWaitForReboot;
             bool tftpChanged = incoming.TftpEnabled != Settings.TftpEnabled || incoming.TftpPort != Settings.TftpPort
                                || incoming.TftpRootFolder != Settings.TftpRootFolder || incoming.TftpBackupFolder != Settings.TftpBackupFolder;
             bool prefixChanged = incoming.SubnetPrefixLength != Settings.SubnetPrefixLength;
@@ -121,11 +123,19 @@ public sealed class AppState
 
     // ---------------- run control ----------------
 
-    public List<SwitchType> MissingPasswords() =>
-        Switches.Where(s => s.Status == SwitchStatus.Pending).Select(s => s.Type).Distinct()
+    public List<SwitchType> MissingPasswords() => MissingPasswords(Switches.Where(s => s.Status == SwitchStatus.Pending));
+
+    public List<SwitchType> MissingPasswords(IEnumerable<SwitchEntry> entries) =>
+        entries.Select(s => s.Type).Distinct()
             .Where(t => string.IsNullOrEmpty(Settings.Profile(t).Password)).ToList();
 
-    public enum StartResult { Started, AlreadyRunning, NothingPending, PasswordsMissing }
+    public List<SwitchEntry> ByIds(IEnumerable<int> ids)
+    {
+        var set = ids.ToHashSet();
+        return Switches.Where(s => set.Contains(s.Id)).ToList();
+    }
+
+    public enum StartResult { Started, AlreadyRunning, NothingPending, PasswordsMissing, NoSelection, NoCommands }
 
     public StartResult Start()
     {
@@ -135,42 +145,65 @@ public sealed class AppState
             var list = Switches;
             if (!list.Any(s => s.Status == SwitchStatus.Pending)) return StartResult.NothingPending;
             if (MissingPasswords().Count > 0) return StartResult.PasswordsMissing;
-
-            _abortCts = new CancellationTokenSource();
-            _stopNewCts = new CancellationTokenSource();
-            IsRunning = true;
-            LastError = "";
-            var runner = new UpdateRunner(Settings, _tftp);
-            LastRunFolder = runner.RunLogFolder;
-            ChangeTracker.Bump();
-
-            var abort = _abortCts.Token;
-            var stopNew = _stopNewCts.Token;
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await runner.RunAsync(list, abort, stopNew);
-                }
-                catch (Exception ex)
-                {
-                    LastError = ex.Message;
-                    _log.LogError(ex, "Run failed");
-                }
-                finally
-                {
-                    lock (_lock)
-                    {
-                        IsRunning = false;
-                        _abortCts?.Dispose();
-                        _stopNewCts?.Dispose();
-                        _abortCts = _stopNewCts = null;
-                    }
-                    ChangeTracker.Bump();
-                }
-            });
-            return StartResult.Started;
+            return LaunchLocked(list, null);
         }
+    }
+
+    /// <summary>Sends the same commands to the selected switches (same subnet scheduling as an update run).</summary>
+    public StartResult StartScript(IEnumerable<int> ids, string script, bool waitForReboot)
+    {
+        lock (_lock)
+        {
+            if (IsRunning) return StartResult.AlreadyRunning;
+            var targets = ByIds(ids);
+            if (targets.Count == 0) return StartResult.NoSelection;
+            if (!SwitchWorker.Commands(script, new()).Any()) return StartResult.NoCommands;
+            if (MissingPasswords(targets).Count > 0) return StartResult.PasswordsMissing;
+
+            Settings.ScriptText = script;
+            Settings.ScriptWaitForReboot = waitForReboot;
+            Save();
+            foreach (var t in targets) t.Reset();
+            return LaunchLocked(targets, new ScriptJob(script, waitForReboot));
+        }
+    }
+
+    private StartResult LaunchLocked(IReadOnlyList<SwitchEntry> list, ScriptJob? script)
+    {
+        _abortCts = new CancellationTokenSource();
+        _stopNewCts = new CancellationTokenSource();
+        IsRunning = true;
+        LastError = "";
+        var runner = new UpdateRunner(Settings, _tftp, script);
+        LastRunFolder = runner.RunLogFolder;
+        ChangeTracker.Bump();
+
+        var abort = _abortCts.Token;
+        var stopNew = _stopNewCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await runner.RunAsync(list, abort, stopNew);
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                _log.LogError(ex, "Run failed");
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    IsRunning = false;
+                    _abortCts?.Dispose();
+                    _stopNewCts?.Dispose();
+                    _abortCts = _stopNewCts = null;
+                }
+                ChangeTracker.Bump();
+            }
+        });
+        return StartResult.Started;
     }
 
     public void StopAfterCurrent()

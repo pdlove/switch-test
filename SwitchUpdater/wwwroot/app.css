@@ -191,6 +191,11 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 dialog h3 { margin: 0 0 6px; }
 dialog h4 { margin: 16px 0 8px; }
 dialog .row { grid-template-columns: 90px 1fr; }
+dialog.wide { width: 560px; max-width: calc(100vw - 32px); }
+#scriptText { width: 100%; margin: 4px 0 6px; }
+th.sel, td.sel { width: 28px; padding-right: 0; }
+td.sel input, th.sel input { cursor: pointer; vertical-align: middle; }
+#switchTable tbody tr.ticked:not(.selected) { background: color-mix(in srgb, var(--selected) 45%, transparent); }
 
 .toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
