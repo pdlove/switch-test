@@ -12,6 +12,7 @@
   <nav class="tabs" id="tabs">
     <button data-tab="run" class="active">Run</button>
     <button data-tab="list">Switch list</button>
+    <button data-tab="firmware">Firmware</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="types">Switch types</button>
   </nav>
@@ -126,6 +127,28 @@
       <textarea id="listText" class="mono big" spellcheck="false"></textarea>
       <pre id="listErrors" class="help"></pre>
     </fieldset>
+  </section>
+
+  <!-- ================= FIRMWARE ================= -->
+  <section id="tab-firmware" class="tab">
+    <div class="toolbar">
+      <label class="button primary" title="Upload firmware images to the TFTP firmware folder">Upload…
+        <input type="file" id="fwFiles" multiple hidden></label>
+      <button type="button" id="fwRefresh">Refresh</button>
+      <span id="fwInfo" class="help small"></span>
+    </div>
+    <div id="fwDrop" class="drop-zone">Drop firmware files here to upload them</div>
+    <div id="fwUploads"></div>
+    <div id="fwMissing" class="mode-note warn" hidden></div>
+    <div class="card table-card">
+      <table class="grid" id="fwTable">
+        <thead><tr><th>File</th><th class="num">Size</th><th>Modified</th><th>Used by</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="fwEmpty" class="empty" hidden>No firmware files yet. Upload one, or copy files into the folder above.</div>
+    </div>
+    <p class="help small">Files are served by the built-in TFTP server under their name. A file can't be deleted, renamed or replaced while a switch
+      is downloading it or while a run still needs it. Compare the checksums with the ones the vendor publishes for the image.</p>
   </section>
 
   <!-- ================= SETTINGS ================= -->

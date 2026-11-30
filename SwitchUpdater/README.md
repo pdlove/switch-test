@@ -46,6 +46,22 @@ dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=tru
 - **TFTP address given to switches:** leave it empty to use this server's address on the route to each switch.
   Set it explicitly to override that, or when using an external TFTP server (progress and backup checks are then unavailable).
 
+## Firmware files
+The **Firmware** tab manages the images in the built-in TFTP server's firmware folder:
+- **Upload…** (or drag files onto the page) sends images of any size with a progress bar. Names may use letters, digits, `.`, `_` and `-`.
+  An upload is written to a temporary file and only replaces an existing image (after you confirm) once it has fully arrived.
+  It is refused if the disk doesn't have room for it.
+- **Used by** shows which switch types use a file as their default and which switches in the list name it. Images the settings or the
+  list refer to but that are missing from the folder are listed above the table.
+- **Checksums** calculates MD5 and SHA-256, to compare with the values the vendor publishes for the image.
+- **Default for…** makes a file a switch type's default firmware.
+- **Rename…** keeps types that used the old name pointing at the file (switch-list entries that name it must be edited by hand).
+- **Delete** asks first, mentioning what still uses the file.
+- A file can't be deleted, renamed or replaced while a switch is downloading it, or while a switch in the current run still needs it.
+- Files can still be copied into the folder directly; the tab shows them too. The configuration backup folder is never shown or touched.
+
+Anyone who can log in to the web UI can manage firmware: there is a single UI password, no separate administrator role.
+
 ## Selected switches
 Tick switches in the Run table (shift-click ticks a range, the header box ticks all). While any are ticked:
 - **Start N selected** runs only the ticked switches that are pending.

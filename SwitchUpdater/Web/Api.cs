@@ -15,6 +15,7 @@ public static class Api
     /// <summary><see cref="Remember"/>: also save the password (encrypted) so it survives restarts.</summary>
     public record Credential(string Type, string? Username, string Password, bool Remember = false);
     public record TypeRequest(string Type);
+    public record RenameRequest(string Path, string NewName);
     /// <summary><see cref="Ids"/> null = all switches; otherwise only the selected ones.</summary>
     public record StartRequest(List<Credential>? Credentials, List<int>? Ids);
     public record IdsRequest(List<int>? Ids);
@@ -213,6 +214,79 @@ public static class Api
         api.MapPost("/forget-staged", (IdsRequest? req, AppState st) => st.ForgetStaged(req?.Ids) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 
         api.MapGet("/tftp/files", (TftpServer tftp) => Results.Json(tftp.ListFiles(), Json));
+        MapFirmware(api);
+    }
+
+    // ---------------- firmware files (the built-in TFTP server's folder) ----------------
+
+    private static void MapFirmware(RouteGroupBuilder api)
+    {
+        api.MapGet("/firmware", (FirmwareStore fw, AppState st, TftpServer tftp) =>
+        {
+            var files = fw.List();
+            var refs = st.FirmwareReferences().ToList();
+            List<string> UsedBy(string file)
+            {
+                var r = refs.Where(x => string.Equals(x.File, file, StringComparison.OrdinalIgnoreCase)).ToList();
+                var used = r.Where(x => x.Type is not null).Select(x => $"{x.Type!.Name} default").ToList();
+                var switches = r.Where(x => x.Switch is not null).Select(x => x.Switch!.Name).ToList();
+                if (switches.Count > 0)
+                    used.Add(switches.Count <= 3 ? string.Join(", ", switches) : $"{switches.Count} switches in the list");
+                return used;
+            }
+            var existing = files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Results.Json(new
+            {
+                root = fw.Root,
+                freeBytes = fw.FreeBytes(),
+                tftpEnabled = tftp.Enabled,
+                files = files.Select(f => new { f.Path, f.Size, f.Modified, f.Downloading, usedBy = UsedBy(f.Path) }),
+                missing = refs.Select(r => r.File).Distinct(StringComparer.OrdinalIgnoreCase).Where(f => !existing.Contains(f))
+                    .Select(f => new { file = f, usedBy = UsedBy(f) }),
+            }, Json);
+        });
+
+        // Upload: the request body is the file itself (streamed to disk), so large images work.
+        api.MapPut("/firmware/{name}", async (string name, bool? overwrite, HttpContext ctx, FirmwareStore fw, AppState st) =>
+            await FirmwareCall(async () =>
+            {
+                if (overwrite == true && st.FirmwareNeededByRun(name) is { } sw)
+                    throw new FirmwareStore.FirmwareException($"'{name}' is needed by {sw} in the current run", StatusCodes.Status409Conflict);
+                var f = await fw.UploadAsync(name, ctx.Request.Body, ctx.Request.ContentLength, overwrite == true, ctx.RequestAborted);
+                ChangeTracker.Bump();
+                return Results.Json(f, Json);
+            }))
+            .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(4L << 30));
+
+        api.MapDelete("/firmware", (string path, FirmwareStore fw, AppState st) => FirmwareCall(() =>
+        {
+            if (st.FirmwareNeededByRun(path) is { } sw)
+                throw new FirmwareStore.FirmwareException($"'{path}' is needed by {sw} in the current run", StatusCodes.Status409Conflict);
+            fw.Delete(path);
+            ChangeTracker.Bump();
+            return Task.FromResult(Results.Ok());
+        }));
+
+        api.MapPost("/firmware/rename", (RenameRequest req, FirmwareStore fw, AppState st) => FirmwareCall(() =>
+        {
+            if (st.FirmwareNeededByRun(req.Path) is { } sw)
+                throw new FirmwareStore.FirmwareException($"'{req.Path}' is needed by {sw} in the current run", StatusCodes.Status409Conflict);
+            var newPath = fw.Rename(req.Path, req.NewName.Trim());
+            var types = st.RenameFirmwareDefaults(TftpExpectation.Normalize(req.Path), newPath);
+            ChangeTracker.Bump();
+            return Task.FromResult(Results.Json(new { path = newPath, updatedTypes = types }, Json));
+        }));
+
+        api.MapGet("/firmware/checksum", (string path, FirmwareStore fw, CancellationToken ct) =>
+            FirmwareCall(async () => Results.Json(await fw.ChecksumsAsync(path, ct), Json)));
+    }
+
+    private static async Task<IResult> FirmwareCall(Func<Task<IResult>> action)
+    {
+        try { return await action(); }
+        catch (FirmwareStore.FirmwareException ex) { return Results.Json(new { error = ex.Message }, Json, statusCode: ex.Status); }
+        catch (IOException ex) { return Results.Json(new { error = ex.Message }, Json, statusCode: StatusCodes.Status500InternalServerError); }
+        catch (UnauthorizedAccessException ex) { return Results.Json(new { error = ex.Message }, Json, statusCode: StatusCodes.Status500InternalServerError); }
     }
 
     private static IResult MissingPasswords(AppState st, IEnumerable<SwitchEntry> entries) => Results.Json(new

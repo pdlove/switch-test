@@ -598,7 +598,7 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
         return total;
     }
 
-    private static bool IsUnder(string path, string folder)
+    internal static bool IsUnder(string path, string folder)
     {
         var f = folder.EndsWith(Path.DirectorySeparatorChar) ? folder : folder + Path.DirectorySeparatorChar;
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -626,7 +626,7 @@ public sealed partial class TftpServer(ILogger<TftpServer> log) : IHostedService
         {
             if (!Directory.Exists(RootFolder)) return [];
             return Directory.EnumerateFiles(RootFolder, "*", SearchOption.AllDirectories)
-                .Where(f => !IsUnder(f, BackupFolder))
+                .Where(f => !IsUnder(f, BackupFolder) && !Path.GetFileName(f).StartsWith(FirmwareStore.TempPrefix))
                 .Select(f => Path.GetRelativePath(RootFolder, f).Replace('\\', '/'))
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
                 .Take(500)

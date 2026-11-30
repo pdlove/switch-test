@@ -204,6 +204,46 @@ public sealed class AppState
         return Switches.Where(s => set.Contains(s.Id)).ToList();
     }
 
+    /// <summary>Firmware file names (relative to the TFTP folder) each type and switch would use.</summary>
+    public IEnumerable<(string File, SwitchEntry? Switch, TypeProfile? Type)> FirmwareReferences()
+    {
+        foreach (var t in Settings.Types.Where(t => t.FirmwareFile.Trim().Length > 0))
+            yield return (Tftp.TftpExpectation.Normalize(t.FirmwareFile.Trim()), null, t);
+        foreach (var e in Switches.Where(e => e.Firmware is { Length: > 0 }))
+            yield return (Tftp.TftpExpectation.Normalize(e.Firmware!.Trim()), e, null);
+    }
+
+    /// <summary>
+    /// The name of a queued or running switch that needs this firmware file, if any: the file must not be
+    /// deleted, renamed or replaced until the run is over.
+    /// </summary>
+    public string? FirmwareNeededByRun(string rel)
+    {
+        if (!IsRunning) return null;
+        rel = Tftp.TftpExpectation.Normalize(rel);
+        foreach (var e in Switches.Where(e => e.Status is SwitchStatus.Queued or SwitchStatus.Running))
+        {
+            var files = e.Firmware is { Length: > 0 } f ? [f]
+                : Settings.Profile(e.Type) is { } p ? [p.FirmwareFile]
+                : Settings.Types.Select(t => t.FirmwareFile); // "auto" not yet detected: any type's default
+            if (files.Any(x => string.Equals(Tftp.TftpExpectation.Normalize(x.Trim()), rel, StringComparison.OrdinalIgnoreCase)))
+                return e.Name;
+        }
+        return null;
+    }
+
+    /// <summary>After a rename: types whose default firmware was the old name now use the new one. Returns their names.</summary>
+    public List<string> RenameFirmwareDefaults(string oldRel, string newRel)
+    {
+        lock (_lock)
+        {
+            var changed = Settings.Types.Where(t => string.Equals(Tftp.TftpExpectation.Normalize(t.FirmwareFile.Trim()), oldRel, StringComparison.OrdinalIgnoreCase)).ToList();
+            foreach (var t in changed) t.FirmwareFile = newRel;
+            if (changed.Count > 0) { Save(); ChangeTracker.Bump(); }
+            return changed.Select(t => t.Name).ToList();
+        }
+    }
+
     /// <summary>Pending switches a Start would run: all, or only those in <paramref name="ids"/>.</summary>
     public List<SwitchEntry> PendingTargets(IEnumerable<int>? ids) => ByIds(ids).Where(s => s.Status == SwitchStatus.Pending).ToList();
 

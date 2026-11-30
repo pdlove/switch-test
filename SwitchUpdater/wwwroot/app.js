@@ -39,7 +39,8 @@ function fmtBytes(n) {
   if (n == null) return "";
   if (n < 1024) return n + " B";
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-  return (n / 1024 / 1024).toFixed(1) + " MB";
+  if (n < 1024 ** 3) return (n / 1024 / 1024).toFixed(1) + " MB";
+  return (n / 1024 ** 3).toFixed(1) + " GB";
 }
 
 function progressHtml(pct, bytes, total, cls = "") {
@@ -63,6 +64,7 @@ function showTab(name) {
   $$(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + name));
   if (name === "types") loadFirmwareList();
+  if (name === "firmware") loadFirmware();
 }
 $("#tabs").addEventListener("click", e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 document.addEventListener("click", e => {
@@ -412,6 +414,139 @@ $("#pwForm").addEventListener("submit", e => {
   $("#pwDialog").close();
   afterPasswords(list);
 });
+
+// ---------------------------------------------------------------- firmware files
+let fw = null;
+
+async function loadFirmware() {
+  try { fw = await api("GET", "/api/firmware"); renderFirmware(); }
+  catch (e) { toast(e.message, true); }
+}
+setInterval(() => { if ($("#tab-firmware").classList.contains("active")) loadFirmware(); }, 5000);
+$("#fwRefresh").addEventListener("click", loadFirmware);
+
+function renderFirmware() {
+  if (!fw) return;
+  $("#fwInfo").innerHTML = `Folder <span class="mono">${esc(fw.root)}</span>` +
+    (fw.freeBytes != null ? ` · ${esc(fmtBytes(fw.freeBytes))} free` : "") +
+    (fw.tftpEnabled ? "" : ` · <span class="warn-text">the built-in TFTP server is off, so these files aren't being served</span>`);
+  $("#fwMissing").hidden = fw.missing.length === 0;
+  $("#fwMissing").innerHTML = `<b>Missing firmware:</b> ` + fw.missing.map(m =>
+    `<span class="mono">${esc(m.file)}</span> (${esc(m.usedBy.join("; "))})`).join(", ");
+  const typeOpts = (settings?.types ?? []).map(t => `<option value="${esc(t.key)}">${esc(t.displayName || t.key)}</option>`).join("");
+  const rows = fw.files.map(f => `
+    <tr data-path="${esc(f.path)}">
+      <td class="mono small">${esc(f.path)}${f.downloading ? ' <span class="tag ok">downloading</span>' : ""}
+        <div class="sums mono small" data-sums></div></td>
+      <td class="num">${esc(fmtBytes(f.size))}</td>
+      <td class="small">${esc(fmtDate(f.modified))}</td>
+      <td class="small">${f.usedBy.length ? esc(f.usedBy.join("; ")) : '<span class="help">not used</span>'}</td>
+      <td class="fw-actions">
+        <button type="button" data-fw="sum">Checksums</button>
+        <button type="button" data-fw="rename">Rename…</button>
+        <select data-fw="default" title="Make this the default firmware of a switch type"><option value="">Default for…</option>${typeOpts}</select>
+        <button type="button" data-fw="delete" class="danger">Delete</button>
+      </td>
+    </tr>`).join("");
+  const tbody = $("#fwTable tbody");
+  if (tbody.dataset.html !== rows) {
+    // keep checksums that were already shown
+    const sums = Object.fromEntries($$("tr[data-path]", tbody).map(tr => [tr.dataset.path, $("[data-sums]", tr).innerHTML]));
+    tbody.innerHTML = rows; tbody.dataset.html = rows;
+    $$("tr[data-path]", tbody).forEach(tr => { if (sums[tr.dataset.path]) $("[data-sums]", tr).innerHTML = sums[tr.dataset.path]; });
+  }
+  $("#fwEmpty").hidden = fw.files.length > 0;
+  $("#fwTable").hidden = fw.files.length === 0;
+}
+
+$("#fwTable").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-fw]");
+  if (!b) return;
+  const path = b.closest("tr").dataset.path;
+  try {
+    if (b.dataset.fw === "sum") {
+      b.disabled = true; b.textContent = "Calculating…";
+      const s = await api("GET", "/api/firmware/checksum?path=" + encodeURIComponent(path));
+      $("[data-sums]", b.closest("tr")).innerHTML = `MD5 ${esc(s.md5)}<br>SHA-256 ${esc(s.sha256)}`;
+      b.textContent = "Checksums"; b.disabled = false;
+    } else if (b.dataset.fw === "rename") {
+      const name = prompt(`New name for ${path}:`, path.split("/").pop());
+      if (!name || name === path.split("/").pop()) return;
+      const r = await api("POST", "/api/firmware/rename", { path, newName: name });
+      toast(`Renamed to ${r.path}` + (r.updatedTypes.length ? `; default firmware updated for ${r.updatedTypes.join(", ")}` : ""));
+      if (r.updatedTypes.length) await loadSettings();
+      loadFirmware();
+    } else if (b.dataset.fw === "delete") {
+      const f = fw.files.find(x => x.path === path);
+      if (!confirm(`Delete ${path}?` + (f?.usedBy.length ? `\n\nIt is used by: ${f.usedBy.join("; ")}.` : ""))) return;
+      await api("DELETE", "/api/firmware?path=" + encodeURIComponent(path));
+      toast(`Deleted ${path}`);
+      loadFirmware();
+    }
+  } catch (err) {
+    toast(err.message, true);
+    if (b.dataset.fw === "sum") { b.textContent = "Checksums"; b.disabled = false; }
+  }
+});
+
+$("#fwTable").addEventListener("change", async e => {
+  const sel = e.target.closest('select[data-fw="default"]');
+  if (!sel || !sel.value) return;
+  const path = sel.closest("tr").dataset.path, key = sel.value;
+  sel.value = "";
+  const s = structuredClone(settings);
+  const t = s.types.find(x => x.key === key);
+  if (!t) return;
+  if (t.firmwareFile && t.firmwareFile !== path && !confirm(`${t.displayName || t.key} currently uses ${t.firmwareFile}. Use ${path} instead?`)) return;
+  t.firmwareFile = path;
+  if (await saveSettings(s, true)) { toast(`${path} is now the default firmware for ${t.displayName || t.key}`); loadFirmware(); }
+});
+
+// ---- uploads (raw file body, so large images stream to disk; one at a time)
+$("#fwFiles").addEventListener("change", e => { const files = [...e.target.files]; e.target.value = ""; uploadFirmware(files); });
+const drop = $("#fwDrop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.toggle("over", false); }));
+drop.addEventListener("drop", e => uploadFirmware([...e.dataTransfer.files]));
+
+async function uploadFirmware(files) {
+  for (const f of files) {
+    const exists = fw?.files.some(x => x.path === f.name);
+    if (exists && !confirm(`${f.name} already exists. Replace it?`)) continue;
+    const row = document.createElement("div");
+    row.className = "upload-row";
+    row.innerHTML = `<span class="mono small">${esc(f.name)}</span><div class="prog">${progressHtml(0, 0, f.size)}</div>`;
+    $("#fwUploads").append(row);
+    try {
+      await putFile(f, exists, loaded => {
+        $(".prog", row).innerHTML = progressHtml(f.size ? loaded * 100 / f.size : 100, loaded, f.size);
+      });
+      toast(`Uploaded ${f.name}`);
+    } catch (err) {
+      toast(`${f.name}: ${err.message}`, true);
+    }
+    row.hidden = true;
+    $("#fwUploads").replaceChildren(...[...$("#fwUploads").children].filter(c => !c.hidden));
+    await loadFirmware();
+  }
+}
+
+function putFile(file, overwrite, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/firmware/${encodeURIComponent(file.name)}${overwrite ? "?overwrite=true" : ""}`);
+    xhr.setRequestHeader("X-Requested-With", "SwitchUpdater");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = e => onProgress(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status === 401) { location.href = "/login.html"; return; }
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else { let m = xhr.statusText; try { m = JSON.parse(xhr.responseText).error || m; } catch { } reject(new Error(m)); }
+    };
+    xhr.onerror = () => reject(new Error("Upload failed (connection lost)"));
+    xhr.send(file);
+  });
+}
 
 // ---------------------------------------------------------------- switch list
 $("#applyListBtn").addEventListener("click", async () => {
