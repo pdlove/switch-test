@@ -1,14 +1,24 @@
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace SwitchUpdater.Models;
 
 /// <summary>
-/// Everything that differs between switch vendors: credentials, firmware and the CLI commands used.
+/// One switch type: how to recognise it, its credentials and firmware, and the CLI commands used.
+/// Types are data: add one on the Switch types tab (blank or copied from an existing type), no code changes needed.
 /// Multi-line command fields run one command per line. Lines starting with '#' are ignored.
-/// Placeholders: {tftp} {firmware} {backupfile} {name} {host} {date} {time} {type}
+/// Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}
 /// </summary>
-public sealed class TypeProfile
+public sealed partial class TypeProfile
 {
+    /// <summary>Short identifier used in the switch list and the {type} placeholder, e.g. "fortiswitch".</summary>
+    public string Key { get; set; } = "";
+
+    public string DisplayName { get; set; } = "";
+
+    /// <summary>Other names accepted in the switch list's type column, comma separated.</summary>
+    public string Aliases { get; set; } = "";
+
     public string Username { get; set; } = "admin";
 
     /// <summary>Never written to disk.</summary>
@@ -32,7 +42,7 @@ public sealed class TypeProfile
 
     public string IdentifyCommand { get; set; } = "";
     /// <summary>Regex that must match the identify output for the switch to be accepted as this type.
-    /// The first capture group (if any) is shown as the model.</summary>
+    /// Also used to detect the type of switches listed as "auto". The first capture group (if any) is shown as the model.</summary>
     public string IdentifyPattern { get; set; } = "";
 
     /// <summary>Regex whose first capture group is the hostname, applied to the identify output.
@@ -51,14 +61,57 @@ public sealed class TypeProfile
     public string UpgradeCommands { get; set; } = "";
     public string PostUpdateCommands { get; set; } = "";
 
+    /// <summary>Staged deployment, step 1: download and install the image without rebooting.</summary>
+    public string StageCommands { get; set; } = "";
+    /// <summary>Staged deployment, step 2: boot into the staged image. The last command must make the switch reboot.</summary>
+    public string ActivateCommands { get; set; } = "";
+
     /// <summary>Output of backup/pre/upgrade/post commands matching this regex counts as an error.</summary>
     public string ErrorPattern { get; set; } = "";
 
     /// <summary>Sent (without Enter) when the switch asks a (y/n) question.</summary>
     public string ConfirmResponse { get; set; } = "y";
 
+    /// <summary>True when the type has both stage and activate commands.</summary>
+    [JsonIgnore]
+    public bool CanStage => HasCommands(StageCommands) && HasCommands(ActivateCommands);
+
+    [JsonIgnore]
+    public bool CanIdentify => !string.IsNullOrWhiteSpace(IdentifyCommand) && !string.IsNullOrWhiteSpace(IdentifyPattern);
+
+    [JsonIgnore]
+    public string Name => DisplayName.Length > 0 ? DisplayName : Key;
+
+    private static bool HasCommands(string text) =>
+        text.Replace("\r", "").Split('\n').Any(l => l.Trim() is { Length: > 0 } t && !t.StartsWith('#'));
+
+    /// <summary>Lower case, without spaces, dashes and underscores, so "Cisco CBS", "cisco-cbs" and "ciscocbs" are equal.</summary>
+    public static string NormalizeName(string s) => NonAlnumRegex().Replace(s.Trim().ToLowerInvariant(), "");
+
+    [GeneratedRegex(@"[\s\-_]")]
+    private static partial Regex NonAlnumRegex();
+
+    /// <summary>Key, display name and aliases, normalised.</summary>
+    public IEnumerable<string> Names() =>
+        new[] { Key, DisplayName }.Concat(Aliases.Split([',', ';'], StringSplitOptions.TrimEntries))
+            .Select(NormalizeName).Where(n => n.Length > 0).Distinct();
+
+    public TypeProfile Clone() => (TypeProfile)MemberwiseClone();
+
+    /// <summary>Reserved word in the list's type column: detect the type by connecting.</summary>
+    public const string AutoKey = "auto";
+
+    // ---------------- built-in types ----------------
+
+    public static IReadOnlyList<TypeProfile> BuiltIns() => [DefaultFortiSwitch(), DefaultCiscoCbs()];
+
+    public static TypeProfile? BuiltIn(string key) => BuiltIns().FirstOrDefault(t => t.Key == key);
+
     public static TypeProfile DefaultFortiSwitch() => new()
     {
+        Key = "fortiswitch",
+        DisplayName = "FortiSwitch",
+        Aliases = "forti, fsw, fortinet",
         Username = "admin",
         BackupFileName = "{hostname}_{date}_{time}.conf",
         SessionInitCommands = "",
@@ -70,12 +123,18 @@ public sealed class TypeProfile
         PreUpdateCommands = "",
         UpgradeCommands = "execute restore image tftp {firmware} {tftp}",
         PostUpdateCommands = "",
+        // "execute restore image" downloads and reboots in one go, so staging isn't set up by default.
+        StageCommands = "",
+        ActivateCommands = "",
         ErrorPattern = @"(?i)(command fail|\bfail(ed|ure)?\b|unknown action|parse error|\berror:|invalid)",
         ConfirmResponse = "y",
     };
 
     public static TypeProfile DefaultCiscoCbs() => new()
     {
+        Key = "cbs",
+        DisplayName = "Cisco CBS",
+        Aliases = "cisco, ciscocbs, cbs250, cbs350",
         Username = "cisco",
         BackupFileName = "{hostname}_{date}_{time}.cfg",
         SessionInitCommands = "terminal datadump",
@@ -87,7 +146,18 @@ public sealed class TypeProfile
         PreUpdateCommands = "",
         UpgradeCommands = "boot system tftp://{tftp}/{firmware}\nreload",
         PostUpdateCommands = "",
+        // "boot system" writes the image to the inactive slot and makes it active at the next reboot.
+        StageCommands = "boot system tftp://{tftp}/{firmware}",
+        ActivateCommands = "reload",
         ErrorPattern = @"(?im)(^\s*% |\bfail(ed|ure)?\b|\berror:|unrecognized|incomplete command|invalid)",
         ConfirmResponse = "Y",
+    };
+
+    /// <summary>A new type: generic prompts and patterns, commands left for the user to fill in.</summary>
+    public static TypeProfile Blank(string key, string displayName) => new()
+    {
+        Key = key,
+        DisplayName = displayName,
+        ErrorPattern = @"(?i)(\bfail(ed|ure)?\b|\berror\b|invalid|unrecognized|unknown command)",
     };
 }

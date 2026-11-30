@@ -42,7 +42,7 @@ public sealed partial class SshSession : IDisposable
     private static partial Regex AcceptBannerRegex();
 
     private readonly SwitchEntry _entry;
-    private readonly TypeProfile _profile;
+    private TypeProfile _profile;
     private readonly string _host;
     private readonly int _port;
     private SshClient? _client;
@@ -69,6 +69,9 @@ public sealed partial class SshSession : IDisposable
         _host = entry.Host;
         _port = entry.Port;
     }
+
+    /// <summary>Switches to another type's settings (e.g. its (y/n) answer) once a detected type is known.</summary>
+    public void UseProfile(TypeProfile profile) => _profile = profile;
 
     /// <summary>Hostname taken from the CLI prompt at login (may be truncated by some switches).</summary>
     public string PromptHostname { get; private set; } = "";

@@ -10,32 +10,26 @@ namespace SwitchUpdater.Services;
 /// Runs the workflow for one switch:
 /// Starting → Fetching Switch Information (type, hostname, version, upgrade decision) → Backing Up Configuration →
 /// Running PreCommands → Downloading File → Validating File → Rebooting for update → Verifying Version → Running Post Commands.
+/// With <see cref="UpgradeMode.StageOnly"/> the firmware is only downloaded and installed (no pre/post commands, no reboot);
+/// <see cref="UpgradeMode.ActivateStaged"/> then reboots into it instead of downloading again.
 /// </summary>
 public sealed class SwitchWorker(AppSettings settings, string runLogFolder, TftpServer? tftp)
 {
     private sealed class StepFailed(string message) : Exception(message);
 
+    private enum FirmwareAction { None, Full, Stage, Activate }
+
+    private const string UpgradeTimeoutSetting = "Firmware download/upgrade timeout";
+
     private bool IntegratedTftp => tftp is { Enabled: true, IsListening: true };
 
     public async Task RunAsync(SwitchEntry e, CancellationToken ct)
     {
-        var profile = settings.Profile(e.Type);
+        var profile = e.AutoDetect ? null : settings.Profile(e.Type);
+        var mode = settings.DoUpgrade ? settings.UpgradeMode : UpgradeMode.Full;
         var warnings = new List<string>();
-        var now = DateTime.Now;
         string name = e.Name;
-        string hostname = e.Hostname;
-        var vars = new Dictionary<string, string>
-        {
-            ["tftp"] = settings.TftpServer.Trim(),
-            ["name"] = SafeFileName(name),
-            ["hostname"] = SafeFileName(hostname.Length > 0 ? hostname : name),
-            ["host"] = e.Host,
-            ["date"] = now.ToString("yyyyMMdd"),
-            ["time"] = now.ToString("HHmmss"),
-            ["type"] = e.Type == SwitchType.FortiSwitch ? "fortiswitch" : "cbs",
-            ["firmware"] = (e.Firmware ?? profile.FirmwareFile).Trim(),
-        };
-        vars["backupfile"] = Expand(profile.BackupFileName, vars);
+        var vars = BaseVars(e);
 
         e.StartedAt = DateTime.Now;
         e.FinishedAt = null;
@@ -43,8 +37,8 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         e.Progress = null;
         e.TransferBytes = 0;
         e.TransferTotal = null;
-        e.FirmwareUsed = vars["firmware"];
-        e.BackupFile = settings.DoBackup ? vars["backupfile"] : "";
+        e.FirmwareUsed = "";
+        e.BackupFile = "";
         e.EnterStage(Stage.Starting);
 
         var cmdTimeout = TimeSpan.FromSeconds(Math.Max(10, settings.CommandTimeoutSeconds));
@@ -52,6 +46,12 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         TftpExpectation? expectation = null;
         try
         {
+            if (mode == UpgradeMode.StageOnly && profile is { CanStage: false })
+            {
+                e.Finish(SwitchStatus.Warning, CannotStage(profile));
+                return;
+            }
+
             var addresses = await ResolveAsync(e.Host, ct);
 
             // --- TFTP server address & tracking ---
@@ -68,44 +68,67 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             if (IntegratedTftp)
             {
                 expectation = tftp!.Expect(name, addresses);
-                expectation.AddFile(vars["firmware"]);
-                expectation.AddFile(vars["backupfile"]);
                 expectation.Progress += t => OnTransferProgress(e, t);
                 expectation.Finished += t => OnTransferFinished(e, t);
             }
 
-            s = await ConnectWithRetryAsync(e, profile, ct);
-            await RunInitAsync(s, profile, vars, cmdTimeout, ct);
+            // --- Starting + Fetching Switch Information: login, type (checked or detected), hostname ---
+            (s, profile, var identifyOutput) = await ConnectAndIdentifyAsync(e, profile, vars, cmdTimeout, ct);
 
-            // --- Fetching Switch Information: type, hostname, version, upgrade decision ---
-            e.EnterStage(Stage.FetchingSwitchInformation);
-            var identifyOutput = await VerifyTypeAsync(s, e, profile, cmdTimeout, ct);
-
-            if (hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is { } learned)
+            if (e.Hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is not null)
             {
-                hostname = learned;
                 name = e.Name;
                 if (expectation is not null) expectation.SwitchName = name;
-                vars["backupfile"] = Expand(profile.BackupFileName, vars);
-                expectation?.AddFile(vars["backupfile"]);
-                if (settings.DoBackup) e.BackupFile = vars["backupfile"];
+            }
+            vars["backupfile"] = Expand(profile.BackupFileName, vars);
+            e.FirmwareUsed = vars["firmware"];
+            if (settings.DoBackup) e.BackupFile = vars["backupfile"];
+            expectation?.AddFile(vars["firmware"]);
+            expectation?.AddFile(vars["backupfile"]);
+
+            if (mode == UpgradeMode.StageOnly && !profile.CanStage)
+            {
+                e.Finish(SwitchStatus.Warning, CannotStage(profile));
+                return;
             }
 
+            // --- version and upgrade decision ---
             var before = await ReadVersionAsync(s, profile, cmdTimeout, ct,
                 profile.VersionCommand.Trim() == profile.IdentifyCommand.Trim() ? identifyOutput : null);
             e.VersionBefore = before;
             e.Info($"Current version: {(before.Length > 0 ? before : "(not found)")}");
 
+            var firmware = vars["firmware"];
             var target = profile.TargetVersion.Trim();
             bool alreadyOnTarget = target.Length > 0 && before.Contains(target, StringComparison.OrdinalIgnoreCase);
             bool skipUpdate = settings.DoUpgrade && settings.SkipIfOnTargetVersion && alreadyOnTarget;
-            bool upgrade = settings.DoUpgrade && !skipUpdate;
-            if (skipUpdate) e.Info($"Already on {target}: skipping upgrade and pre/post-update commands");
-            if (upgrade)
+            bool isStaged = firmware.Length > 0 && string.Equals(e.StagedFirmware, firmware, StringComparison.OrdinalIgnoreCase);
+            var action = !settings.DoUpgrade || skipUpdate ? FirmwareAction.None : mode switch
             {
-                if (vars["firmware"].Length == 0) throw new StepFailed("No firmware file configured");
-                if (IntegratedTftp && !tftp!.FileExists(vars["firmware"]))
-                    throw new StepFailed($"Firmware file '{vars["firmware"]}' not found in the TFTP folder {tftp.RootFolder}");
+                UpgradeMode.StageOnly => FirmwareAction.Stage,
+                UpgradeMode.ActivateStaged when profile.CanStage && isStaged => FirmwareAction.Activate,
+                _ => FirmwareAction.Full,
+            };
+
+            if (skipUpdate)
+            {
+                e.Info($"Already on {target}: skipping upgrade and pre/post-update commands");
+                if (e.StagedFirmware.Length > 0) SetStaged(e, null); // nothing left to activate
+            }
+            if (action == FirmwareAction.Stage && isStaged)
+            {
+                e.Finish(SwitchStatus.Success, $"{firmware} is already staged (since {e.StagedAt:g}); activate it with an Activate run");
+                return;
+            }
+            if (mode == UpgradeMode.ActivateStaged && action == FirmwareAction.Full)
+                e.Info(!profile.CanStage ? $"{profile.Name} can't stage firmware: doing a full update"
+                    : e.StagedFirmware.Length > 0 ? $"Staged firmware {e.StagedFirmware} differs from {firmware}: doing a full update"
+                    : "Nothing staged: doing a full update");
+            if (action is FirmwareAction.Full or FirmwareAction.Stage)
+            {
+                if (firmware.Length == 0) throw new StepFailed("No firmware file configured");
+                if (IntegratedTftp && !tftp!.FileExists(firmware))
+                    throw new StepFailed($"Firmware file '{firmware}' not found in the TFTP folder {tftp.RootFolder}");
             }
 
             // --- Backup ---
@@ -118,8 +141,8 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 if (w is not null) warnings.Add(w);
             }
 
-            // --- Pre-update commands ---
-            if (settings.DoPreCommands && !skipUpdate && HasCommands(profile.PreUpdateCommands))
+            // --- Pre-update commands (with staging: in the activate run, right before the reboot) ---
+            if (settings.DoPreCommands && !skipUpdate && action != FirmwareAction.Stage && HasCommands(profile.PreUpdateCommands))
             {
                 e.EnterStage(Stage.RunningPreCommands);
                 var bad = await RunListAsync(s, profile.PreUpdateCommands, profile, vars, cmdTimeout, ct);
@@ -130,17 +153,26 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 }
             }
 
-            // --- Upgrade ---
+            // --- Firmware ---
             string doneText = skipUpdate ? $"Already on {target}, update skipped" : "Completed";
-            if (upgrade)
+            if (action == FirmwareAction.Stage)
             {
-                s = await UpgradeAndRebootAsync(s, e, profile, vars, cmdTimeout, ct);
+                await StageAsync(s, e, profile, vars, ct);
+                SetStaged(e, firmware);
+                doneText = $"Staged {firmware}; it becomes active at the next reboot (Activate run)";
+            }
+            else if (action is FirmwareAction.Full or FirmwareAction.Activate)
+            {
+                s = action == FirmwareAction.Full
+                    ? await RebootIntoNewFirmwareAsync(s, e, profile, Commands(profile.UpgradeCommands, vars).ToList(), downloads: true, vars, cmdTimeout, ct)
+                    : await RebootIntoNewFirmwareAsync(s, e, profile, Commands(profile.ActivateCommands, vars).ToList(), downloads: false, vars, cmdTimeout, ct);
+                if (e.StagedFirmware.Length > 0) SetStaged(e, null);
 
                 e.EnterStage(Stage.VerifyingVersion);
                 var after = await ReadVersionAsync(s, profile, cmdTimeout, ct);
                 e.VersionAfter = after;
                 e.Info($"Version after update: {(after.Length > 0 ? after : "(not found)")}");
-                doneText = $"Updated {before} → {after}";
+                doneText = $"Updated {before} → {after}" + (action == FirmwareAction.Activate ? " (staged image activated)" : "");
 
                 if (target.Length > 0 && !after.Contains(target, StringComparison.OrdinalIgnoreCase))
                     throw new StepFailed($"Version after reboot is '{after}', expected '{target}'");
@@ -153,7 +185,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             }
 
             // --- Post-update commands ---
-            if (settings.DoPostCommands && !skipUpdate && HasCommands(profile.PostUpdateCommands))
+            if (settings.DoPostCommands && !skipUpdate && action != FirmwareAction.Stage && HasCommands(profile.PostUpdateCommands))
             {
                 e.EnterStage(Stage.RunningPostCommands);
                 var bad = await RunListAsync(s, profile.PostUpdateCommands, profile, vars, cmdTimeout, ct);
@@ -180,6 +212,9 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         }
     }
 
+    private static string CannotStage(TypeProfile p) =>
+        $"Not updated: {p.Name} has no stage/activate commands, so it can't stage firmware. It gets a full update in the Activate run.";
+
     // ---------------- script ("Run script on selected") ----------------
 
     /// <summary>
@@ -189,20 +224,9 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
     /// </summary>
     public async Task RunScriptAsync(SwitchEntry e, ScriptJob job, CancellationToken ct)
     {
-        var profile = settings.Profile(e.Type);
+        var profile = e.AutoDetect ? null : settings.Profile(e.Type);
         string name = e.Name;
-        var now = DateTime.Now;
-        var vars = new Dictionary<string, string>
-        {
-            ["tftp"] = settings.TftpServer.Trim(),
-            ["name"] = SafeFileName(name),
-            ["hostname"] = SafeFileName(e.Hostname.Length > 0 ? e.Hostname : name),
-            ["host"] = e.Host,
-            ["date"] = now.ToString("yyyyMMdd"),
-            ["time"] = now.ToString("HHmmss"),
-            ["type"] = e.Type == SwitchType.FortiSwitch ? "fortiswitch" : "cbs",
-            ["firmware"] = (e.Firmware ?? profile.FirmwareFile).Trim(),
-        };
+        var vars = BaseVars(e);
 
         e.StartedAt = DateTime.Now;
         e.FinishedAt = null;
@@ -216,13 +240,10 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             if (vars["tftp"].Length == 0 && IntegratedTftp)
                 vars["tftp"] = LocalAddressToward(await ResolveAsync(e.Host, ct)) ?? "";
 
-            s = await ConnectWithRetryAsync(e, profile, ct);
-            await RunInitAsync(s, profile, vars, cmdTimeout, ct);
-
-            e.EnterStage(Stage.FetchingSwitchInformation);
-            var identifyOutput = await VerifyTypeAsync(s, e, profile, cmdTimeout, ct);
+            (s, profile, var identifyOutput) = await ConnectAndIdentifyAsync(e, profile, vars, cmdTimeout, ct);
             if (e.Hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is not null)
                 name = e.Name;
+            vars["backupfile"] = Expand(profile.BackupFileName, vars);
 
             e.EnterStage(Stage.RunningScript);
             var cmds = Commands(job.Commands, vars).ToList();
@@ -277,6 +298,45 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             s?.Dispose();
             e.FinishedAt = DateTime.Now;
             SaveLog(e, name);
+        }
+    }
+
+    /// <summary>Placeholders known before connecting; {type} and {firmware} are filled in once the type is known.</summary>
+    private Dictionary<string, string> BaseVars(SwitchEntry e)
+    {
+        var now = DateTime.Now;
+        return new Dictionary<string, string>
+        {
+            ["tftp"] = settings.TftpServer.Trim(),
+            ["name"] = SafeFileName(e.Name),
+            ["hostname"] = SafeFileName(e.Hostname.Length > 0 ? e.Hostname : e.Name),
+            ["host"] = e.Host,
+            ["date"] = now.ToString("yyyyMMdd"),
+            ["time"] = now.ToString("HHmmss"),
+            ["type"] = "",
+            ["firmware"] = "",
+            ["backupfile"] = "",
+        };
+    }
+
+    private static void SetTypeVars(SwitchEntry e, TypeProfile profile, Dictionary<string, string> vars)
+    {
+        vars["type"] = profile.Key;
+        vars["firmware"] = (e.Firmware ?? profile.FirmwareFile).Trim();
+    }
+
+    /// <summary>Remembers (or with null, forgets) firmware staged on the switch, in memory and in settings.db.</summary>
+    private static void SetStaged(SwitchEntry e, string? firmware)
+    {
+        e.StagedFirmware = firmware ?? "";
+        e.StagedAt = firmware is null ? null : DateTime.Now;
+        try
+        {
+            new SettingsStore(AppSettings.DatabasePath).SetStaged(e.HostKey, firmware, DateTime.Now);
+        }
+        catch (Exception ex)
+        {
+            e.Info($"Could not save the staged-firmware record: {ex.Message}");
         }
     }
 
@@ -385,11 +445,116 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             await s.RunAsync(cmd, timeout, ct);
     }
 
+    /// <summary>
+    /// Logs in and establishes the type: checks the listed type, or for "auto" entries detects it.
+    /// Returns the session (session init commands already run), the type and the identify command's output.
+    /// </summary>
+    private async Task<(SshSession Session, TypeProfile Profile, string? IdentifyOutput)> ConnectAndIdentifyAsync(
+        SwitchEntry e, TypeProfile? profile, Dictionary<string, string> vars, TimeSpan timeout, CancellationToken ct)
+    {
+        if (profile is null && !e.AutoDetect)
+            throw new StepFailed($"Switch type '{e.Type}' no longer exists (Switch types tab); apply the list again");
+        if (profile is null) return await DetectAsync(e, vars, timeout, ct);
+
+        SetTypeVars(e, profile, vars);
+        var s = await ConnectWithRetryAsync(e, profile, ct);
+        try
+        {
+            await RunInitAsync(s, profile, vars, timeout, ct);
+            e.EnterStage(Stage.FetchingSwitchInformation);
+            var output = await VerifyTypeAsync(s, e, profile, timeout, ct);
+            return (s, profile, output);
+        }
+        catch
+        {
+            s.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// "auto" entries: logs in with each set of credentials in use and runs the types' identify commands
+    /// (in the order of the Switch types tab) until one matches.
+    /// </summary>
+    private async Task<(SshSession, TypeProfile, string?)> DetectAsync(SwitchEntry e, Dictionary<string, string> vars,
+        TimeSpan timeout, CancellationToken ct)
+    {
+        var candidates = settings.Types.Where(t => t.CanIdentify).ToList();
+        var noPassword = candidates.Where(t => t.Password.Length == 0).Select(t => t.Name).ToList();
+        candidates = candidates.Where(t => t.Password.Length > 0).ToList();
+        if (candidates.Count == 0)
+            throw new StepFailed("Can't detect the type: no switch type has both an identify command/regex and a password");
+
+        var tried = new List<string>();
+        var unreachablePorts = new HashSet<int>();
+        StepFailed? connectError = null;
+        bool reachedAny = false;
+        foreach (var group in candidates.GroupBy(t => (t.Username, t.Password, Port: e.PortFromList ? e.Port : t.Port)))
+        {
+            var names = string.Join(", ", group.Select(t => t.Name));
+            if (unreachablePorts.Contains(group.Key.Port)) continue;
+            e.Port = group.Key.Port;
+            e.Info($"Detecting type: trying {names}");
+            SshSession s;
+            try
+            {
+                s = await ConnectWithRetryAsync(e, group.First(), ct);
+            }
+            catch (LoginFailedException ex)
+            {
+                reachedAny = true;
+                e.Info($"{ex.Message}; not {names}");
+                tried.Add($"{names} (login failed)");
+                continue;
+            }
+            catch (StepFailed ex)
+            {
+                // Not reachable on this port: skip the other types that use it too.
+                unreachablePorts.Add(group.Key.Port);
+                connectError ??= ex;
+                tried.Add($"{names} (port {group.Key.Port}: {ex.Message})");
+                continue;
+            }
+            reachedAny = true;
+
+            try
+            {
+                e.EnterStage(Stage.FetchingSwitchInformation);
+                var outputs = new Dictionary<string, string>();
+                foreach (var t in group)
+                {
+                    var cmd = t.IdentifyCommand.Trim();
+                    if (!outputs.TryGetValue(cmd, out var output))
+                        outputs[cmd] = output = await s.RunAsync(cmd, timeout, ct);
+                    var m = Regex.Match(output, t.IdentifyPattern);
+                    if (!m.Success) continue;
+
+                    e.Type = t.Key;
+                    e.Model = m.Groups.Count > 1 ? m.Groups[1].Value : m.Value;
+                    e.Info($"Detected type: {t.Name} ({e.Model})");
+                    s.UseProfile(t);
+                    SetTypeVars(e, t, vars);
+                    await RunInitAsync(s, t, vars, timeout, ct);
+                    return (s, t, output);
+                }
+                tried.Add($"{names} (identify output did not match)");
+                s.Dispose();
+            }
+            catch
+            {
+                s.Dispose();
+                throw;
+            }
+        }
+        if (!reachedAny && connectError is not null && unreachablePorts.Count == 1) throw connectError;
+        throw new StepFailed("Could not detect the switch type. Tried: " + string.Join("; ", tried) +
+                             (noPassword.Count > 0 ? $". No password for: {string.Join(", ", noPassword)}" : ""));
+    }
+
     /// <summary>Returns the identify command's output.</summary>
     private async Task<string?> VerifyTypeAsync(SshSession s, SwitchEntry e, TypeProfile profile, TimeSpan timeout, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(profile.IdentifyCommand) || string.IsNullOrWhiteSpace(profile.IdentifyPattern))
-            return null;
+        if (!profile.CanIdentify) return null;
 
         var output = await s.RunAsync(profile.IdentifyCommand, timeout, ct);
         var m = Regex.Match(output, profile.IdentifyPattern);
@@ -400,19 +565,20 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             return output;
         }
 
-        // Tell the user what it looks like instead, if we can (runs the other vendor's identify command).
-        var other = settings.Profile(e.Type == SwitchType.FortiSwitch ? SwitchType.CiscoCbs : SwitchType.FortiSwitch);
-        var otherName = e.Type == SwitchType.FortiSwitch ? "Cisco CBS" : "FortiSwitch";
-        bool looksLikeOther = false;
-        if (!string.IsNullOrWhiteSpace(other.IdentifyCommand) && !string.IsNullOrWhiteSpace(other.IdentifyPattern))
+        // Tell the user what it looks like instead, if we can (runs the other types' identify commands).
+        string? looksLike = null;
+        var outputs = new Dictionary<string, string> { [profile.IdentifyCommand.Trim()] = output };
+        foreach (var other in settings.Types.Where(t => t != profile && t.CanIdentify))
         {
             try
             {
-                looksLikeOther = Regex.IsMatch(await s.RunAsync(other.IdentifyCommand, timeout, ct), other.IdentifyPattern);
+                var cmd = other.IdentifyCommand.Trim();
+                if (!outputs.TryGetValue(cmd, out var o)) outputs[cmd] = o = await s.RunAsync(cmd, timeout, ct);
+                if (Regex.IsMatch(o, other.IdentifyPattern)) { looksLike = other.Name; break; }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // best effort only
+                break; // best effort only
             }
         }
 
@@ -424,9 +590,9 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             if (e.Hostname.Length == 0) e.Hostname = promptHost;
         }
         var who = promptHost.Length > 0 ? $" ({promptHost})" : "";
-        throw new StepFailed(looksLikeOther
-            ? $"Expected {e.Type.Text()} but the switch{who} looks like a {otherName}"
-            : $"Expected {e.Type.Text()} but '{profile.IdentifyCommand}' output did not match{who}");
+        throw new StepFailed(looksLike is not null
+            ? $"Expected {profile.Name} but the switch{who} looks like a {looksLike} (or list it as 'auto')"
+            : $"Expected {profile.Name} but '{profile.IdentifyCommand}' output did not match{who}");
     }
 
     /// <summary>Reads the hostname on first connection; updates the entry's name (unless the list gave one) and the vars.</summary>
@@ -480,54 +646,99 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         return null;
     }
 
-    private async Task<SshSession> UpgradeAndRebootAsync(SshSession s, SwitchEntry e, TypeProfile profile,
-        Dictionary<string, string> vars, TimeSpan cmdTimeout, CancellationToken ct)
+    /// <summary>
+    /// With the built-in TFTP server, time during which the download is moving data doesn't count against the
+    /// timeout, so a slow site only fails if the transfer actually stalls. Call <see cref="IsBusy"/> as a wait's busy check.
+    /// </summary>
+    private sealed class TransferClock(SwitchEntry e)
     {
-        var cmds = Commands(profile.UpgradeCommands, vars).ToList();
-        if (cmds.Count == 0) throw new StepFailed("No upgrade commands configured");
+        private DateTime _lastCheck = DateTime.UtcNow;
+        public TimeSpan Paused { get; private set; }
 
-        const string setting = "Firmware download/upgrade timeout";
-        var upgradeTimeout = TimeSpan.FromMinutes(Math.Max(1, settings.UpgradeTimeoutMinutes));
-        e.EnterStage(Stage.DownloadingFile, vars["firmware"]);
-        e.Progress = IntegratedTftp ? 0 : null;
-
-        // With the built-in TFTP server, time spent while the download is moving data doesn't count
-        // against the timeout, so a slow site only fails if the transfer actually stalls.
-        var paused = TimeSpan.Zero;
-        var lastCheck = DateTime.UtcNow;
-        Func<bool>? busy = IntegratedTftp ? () =>
+        public bool IsBusy()
         {
             var now = DateTime.UtcNow;
             bool active = e.TransferActive;
-            if (active) paused += now - lastCheck;
-            lastCheck = now;
+            if (active) Paused += now - _lastCheck;
+            _lastCheck = now;
             return active;
-        } : null;
+        }
+
+        public void Restart()
+        {
+            Paused = TimeSpan.Zero;
+            _lastCheck = DateTime.UtcNow;
+        }
+    }
+
+    private TimeSpan UpgradeTimeout => TimeSpan.FromMinutes(Math.Max(1, settings.UpgradeTimeoutMinutes));
+
+    /// <summary>Staged deployment, step 1: runs the stage commands (download + install, no reboot).</summary>
+    private async Task StageAsync(SshSession s, SwitchEntry e, TypeProfile profile, Dictionary<string, string> vars, CancellationToken ct)
+    {
+        var cmds = Commands(profile.StageCommands, vars).ToList();
+        if (cmds.Count == 0) throw new StepFailed("No stage commands configured");
+
+        e.EnterStage(Stage.DownloadingFile, vars["firmware"]);
+        e.Progress = IntegratedTftp ? 0 : null;
+        var clock = new TransferClock(e);
+        foreach (var cmd in cmds)
+        {
+            var output = await s.RunAsync(cmd, UpgradeTimeout, ct, IntegratedTftp ? clock.IsBusy : null, UpgradeTimeoutSetting);
+            var err = FindError(output, profile);
+            if (err is not null) throw new StepFailed($"Staging failed at '{cmd}': {err}");
+        }
+        e.Progress = null;
+        e.Info($"Firmware {vars["firmware"]} staged; the switch keeps running {e.VersionBefore} until it reboots");
+    }
+
+    /// <summary>
+    /// Runs the upgrade commands (<paramref name="downloads"/>: they fetch the image) or the activate commands
+    /// (the image is already staged). The last command must make the switch reboot. Returns the session after the reboot.
+    /// </summary>
+    private async Task<SshSession> RebootIntoNewFirmwareAsync(SshSession s, SwitchEntry e, TypeProfile profile, List<string> cmds,
+        bool downloads, Dictionary<string, string> vars, TimeSpan cmdTimeout, CancellationToken ct)
+    {
+        if (cmds.Count == 0) throw new StepFailed(downloads ? "No upgrade commands configured" : "No activate commands configured");
+
+        var upgradeTimeout = UpgradeTimeout;
+        var clock = new TransferClock(e);
+        Func<bool>? busy = downloads && IntegratedTftp ? clock.IsBusy : null;
+        if (downloads)
+        {
+            e.EnterStage(Stage.DownloadingFile, vars["firmware"]);
+            e.Progress = IntegratedTftp ? 0 : null;
+        }
+        else
+        {
+            e.EnterStage(Stage.RebootingForUpdate, $"Activating staged {vars["firmware"]}");
+        }
 
         // All but the last command (e.g. CBS "boot system tftp://..." downloads and writes the image).
         foreach (var cmd in cmds.Take(cmds.Count - 1))
         {
-            var output = await s.RunAsync(cmd, upgradeTimeout, ct, busy, setting);
+            var output = downloads
+                ? await s.RunAsync(cmd, upgradeTimeout, ct, busy, UpgradeTimeoutSetting)
+                : await s.RunAsync(cmd, cmdTimeout, ct);
             var err = FindError(output, profile);
-            if (err is not null) throw new StepFailed($"Upgrade failed at '{cmd}': {err}");
+            if (err is not null) throw new StepFailed($"{(downloads ? "Upgrade" : "Activation")} failed at '{cmd}': {err}");
         }
 
         // The last command makes the switch reboot (FortiSwitch: the download itself; CBS: "reload").
         var last = cmds[^1];
-        if (cmds.Count > 1)
+        if (downloads && cmds.Count > 1)
         {
             if (e.Stage == Stage.DownloadingFile) e.EnterStage(Stage.ValidatingFile); // image is already written
             e.EnterStage(Stage.RebootingForUpdate);
         }
         var deadline = DateTime.UtcNow + upgradeTimeout;
-        paused = TimeSpan.Zero;
-        lastCheck = DateTime.UtcNow;
-        var notRebooted = $"Switch did not reboot within {SshSession.FormatSpan(upgradeTimeout)} of the upgrade command" +
-                          (IntegratedTftp ? " (not counting time the download was progressing)" : "") + $" (Settings → {setting})";
+        clock.Restart();
+        var notRebooted = $"Switch did not reboot within {SshSession.FormatSpan(upgradeTimeout)} of '{last}'" +
+                          (busy is not null ? " (not counting time the download was progressing)" : "") + $" (Settings → {UpgradeTimeoutSetting})";
         int start = s.Send(last);
         while (true)
         {
-            var remaining = deadline + paused - DateTime.UtcNow;
+            var remaining = deadline + clock.Paused - DateTime.UtcNow;
             if (remaining <= TimeSpan.Zero) throw new StepFailed(notRebooted);
             var r = await s.WaitAsync(start, remaining, probeWhenSilent: true, ct, busy);
             if (r == WaitResult.Disconnected) break;
@@ -535,7 +746,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
 
             // Prompt came back: either an error or the switch is about to reboot by itself.
             var err = FindError(s.TextFrom(start), profile);
-            if (err is not null) throw new StepFailed($"Upgrade failed at '{last}': {err}");
+            if (err is not null) throw new StepFailed($"{(downloads ? "Upgrade" : "Activation")} failed at '{last}': {err}");
             e.Info("Prompt returned without error; waiting for the switch to go down");
             start = s.Length;
         }

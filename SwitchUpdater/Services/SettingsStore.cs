@@ -7,13 +7,19 @@ namespace SwitchUpdater.Services;
 
 /// <summary>
 /// Stores settings in a small SQLite database as (section, key, value) rows:
-/// section "General" for <see cref="AppSettings"/>, "FortiSwitch" / "CiscoCbs" for the vendor profiles.
-/// Only string/int/bool properties are stored; [NotPersisted] properties (passwords) are skipped.
+/// section "General" for <see cref="AppSettings"/>, "Type:&lt;key&gt;" for each switch type
+/// (their order is General/TypeKeys). Only string/int/bool/enum properties are stored;
+/// [NotPersisted] properties (passwords) are skipped.
 /// Keys missing from the database keep their defaults, so new settings appear automatically.
+/// Older databases with "FortiSwitch" / "CiscoCbs" sections are read into the built-in types.
+/// The "staged" table remembers firmware staged on switches but not yet activated.
 /// </summary>
 public sealed class SettingsStore(string path)
 {
     private const string General = "General";
+    private const string TypePrefix = "Type:";
+    private const string TypeKeys = "TypeKeys";
+    private static readonly Dictionary<string, string> LegacySections = new() { ["FortiSwitch"] = "fortiswitch", ["CiscoCbs"] = "cbs" };
 
     private SqliteConnection Open()
     {
@@ -28,6 +34,11 @@ public sealed class SettingsStore(string path)
                 value   TEXT,
                 PRIMARY KEY (section, key)
             );
+            CREATE TABLE IF NOT EXISTS staged (
+                host      TEXT PRIMARY KEY,
+                firmware  TEXT NOT NULL,
+                staged_at TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
         return conn;
@@ -36,25 +47,31 @@ public sealed class SettingsStore(string path)
     public AppSettings Load()
     {
         var settings = new AppSettings();
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT section, key, value FROM settings";
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
+        var rows = new List<(string Section, string Key, string? Value)>();
+        using (var conn = Open())
+        using (var cmd = conn.CreateCommand())
         {
-            var section = r.GetString(0);
-            object? target = section switch
-            {
-                General => settings,
-                nameof(AppSettings.FortiSwitch) => settings.FortiSwitch,
-                nameof(AppSettings.CiscoCbs) => settings.CiscoCbs,
-                _ => null,
-            };
-            if (target is null) continue;
-            var prop = StoredProperties(target.GetType()).FirstOrDefault(p => p.Name == r.GetString(1));
-            if (prop is null || r.IsDBNull(2)) continue;
-            if (TryConvert(r.GetString(2), prop.PropertyType, out var value))
-                prop.SetValue(target, value);
+            cmd.CommandText = "SELECT section, key, value FROM settings";
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) rows.Add((r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2)));
+        }
+
+        foreach (var (_, key, value) in rows.Where(r => r.Section == General))
+            Apply(settings, key, value);
+
+        // Types: the stored list, else the built-ins (customised by sections from older versions).
+        var typeKeys = rows.FirstOrDefault(r => r.Section == General && r.Key == TypeKeys).Value;
+        if (typeKeys is not null)
+        {
+            settings.Types = typeKeys.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(k => TypeProfile.BuiltIn(k) ?? TypeProfile.Blank(k, k)).ToList();
+            foreach (var (section, key, value) in rows.Where(r => r.Section.StartsWith(TypePrefix)))
+                if (settings.Profile(section[TypePrefix.Length..]) is { } t) Apply(t, key, value);
+        }
+        else
+        {
+            foreach (var (section, key, value) in rows.Where(r => LegacySections.ContainsKey(r.Section)))
+                if (settings.Profile(LegacySections[section]) is { } t && key != nameof(TypeProfile.Key)) Apply(t, key, value);
         }
         return settings;
     }
@@ -63,35 +80,83 @@ public sealed class SettingsStore(string path)
     {
         using var conn = Open();
         using var tx = conn.BeginTransaction();
+        using (var del = conn.CreateCommand())
+        {
+            // Rewrite all types, so deleted and renamed ones disappear; drop pre-"Types" sections.
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM settings WHERE section LIKE 'Type:%' OR section IN ('FortiSwitch', 'CiscoCbs')";
+            del.ExecuteNonQuery();
+        }
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = "INSERT OR REPLACE INTO settings (section, key, value) VALUES ($s, $k, $v)";
         var ps = cmd.Parameters.Add("$s", SqliteType.Text);
         var pk = cmd.Parameters.Add("$k", SqliteType.Text);
         var pv = cmd.Parameters.Add("$v", SqliteType.Text);
-
-        foreach (var (section, target) in new (string, object)[]
-                 {
-                     (General, settings),
-                     (nameof(AppSettings.FortiSwitch), settings.FortiSwitch),
-                     (nameof(AppSettings.CiscoCbs), settings.CiscoCbs),
-                 })
+        void Put(string section, string key, object? value)
         {
-            foreach (var prop in StoredProperties(target.GetType()))
-            {
-                ps.Value = section;
-                pk.Value = prop.Name;
-                pv.Value = Convert.ToString(prop.GetValue(target), CultureInfo.InvariantCulture) ?? (object)DBNull.Value;
-                cmd.ExecuteNonQuery();
-            }
+            ps.Value = section;
+            pk.Value = key;
+            pv.Value = Convert.ToString(value, CultureInfo.InvariantCulture) ?? (object)DBNull.Value;
+            cmd.ExecuteNonQuery();
         }
+
+        foreach (var prop in StoredProperties(typeof(AppSettings)))
+            Put(General, prop.Name, prop.GetValue(settings));
+        Put(General, TypeKeys, string.Join(',', settings.Types.Select(t => t.Key)));
+        foreach (var t in settings.Types)
+            foreach (var prop in StoredProperties(typeof(TypeProfile)))
+                Put(TypePrefix + t.Key, prop.Name, prop.GetValue(t));
         tx.Commit();
+    }
+
+    // ---------------- staged firmware ----------------
+
+    public Dictionary<string, (string Firmware, DateTime StagedAt)> LoadStaged()
+    {
+        var result = new Dictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT host, firmware, staged_at FROM staged";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            result[r.GetString(0)] = (r.GetString(1),
+                DateTime.TryParse(r.GetString(2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var d) ? d : DateTime.MinValue);
+        return result;
+    }
+
+    /// <summary>Records (or with a null firmware, forgets) what is staged on a switch.</summary>
+    public void SetStaged(string host, string? firmware, DateTime stagedAt)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        if (firmware is null)
+        {
+            cmd.CommandText = "DELETE FROM staged WHERE host = $h";
+        }
+        else
+        {
+            cmd.CommandText = "INSERT OR REPLACE INTO staged (host, firmware, staged_at) VALUES ($h, $f, $t)";
+            cmd.Parameters.AddWithValue("$f", firmware);
+            cmd.Parameters.AddWithValue("$t", stagedAt.ToString("o", CultureInfo.InvariantCulture));
+        }
+        cmd.Parameters.AddWithValue("$h", host);
+        cmd.ExecuteNonQuery();
+    }
+
+    // ---------------- helpers ----------------
+
+    private static void Apply(object target, string key, string? value)
+    {
+        var prop = StoredProperties(target.GetType()).FirstOrDefault(p => p.Name == key);
+        if (prop is null || value is null) return;
+        if (TryConvert(value, prop.PropertyType, out var v)) prop.SetValue(target, v);
     }
 
     private static IEnumerable<PropertyInfo> StoredProperties(Type type) =>
         type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite
-                        && (p.PropertyType == typeof(string) || p.PropertyType == typeof(int) || p.PropertyType == typeof(bool))
+                        && (p.PropertyType == typeof(string) || p.PropertyType == typeof(int) || p.PropertyType == typeof(bool) || p.PropertyType.IsEnum)
                         && p.GetCustomAttribute<NotPersistedAttribute>() is null);
 
     private static bool TryConvert(string text, Type type, out object? value)
@@ -100,6 +165,7 @@ public sealed class SettingsStore(string path)
         if (type == typeof(string)) { value = text; return true; }
         if (type == typeof(int) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i)) { value = i; return true; }
         if (type == typeof(bool) && bool.TryParse(text, out var b)) { value = b; return true; }
+        if (type.IsEnum && Enum.TryParse(type, text, ignoreCase: true, out var e)) { value = e; return true; }
         return false;
     }
 }

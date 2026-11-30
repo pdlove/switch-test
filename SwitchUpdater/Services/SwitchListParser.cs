@@ -5,7 +5,8 @@ using SwitchUpdater.Models;
 namespace SwitchUpdater.Services;
 
 /// <summary>
-/// Parses lines of: host[:port], type, [name], [firmware], [subnet]
+/// Parses lines of: host[:port], [type], [name], [firmware], [subnet]
+/// The type is a type's key, name or alias; empty or "auto" means detect it on connection.
 /// Separators: comma, semicolon or tab. Blank lines and lines starting with '#' are ignored.
 /// </summary>
 public static class SwitchListParser
@@ -25,19 +26,26 @@ public static class SwitchListParser
             var parts = line.Split([',', ';', '\t'], StringSplitOptions.TrimEntries);
             string Col(int n) => parts.Length > n ? parts[n] : "";
 
-            if (parts.Length < 2 || Col(0).Length == 0)
+            if (Col(0).Length == 0)
             {
-                errors.Add($"Line {i + 1}: expected at least 'host, type'");
+                errors.Add($"Line {i + 1}: expected 'host, type, ...'");
                 continue;
             }
 
-            if (!TryParseType(Col(1), out var type))
+            // Empty type or "auto": detected on connection by trying each type's identify command.
+            TypeProfile? type = null;
+            var typeText = Col(1);
+            if (typeText.Length > 0 && !TypeProfile.NormalizeName(typeText).Equals(TypeProfile.AutoKey))
             {
-                errors.Add($"Line {i + 1}: unknown type '{Col(1)}' (use fortiswitch or cbs)");
-                continue;
+                type = settings.FindType(typeText);
+                if (type is null)
+                {
+                    errors.Add($"Line {i + 1}: unknown type '{typeText}' (use {string.Join(", ", settings.Types.Select(t => t.Key).Append(TypeProfile.AutoKey))})");
+                    continue;
+                }
             }
 
-            var (host, port) = SplitHostPort(Col(0), settings.Profile(type).Port);
+            var (host, port, portFromList) = SplitHostPort(Col(0), type?.Port ?? 22);
             if (!seen.Add($"{host}:{port}"))
             {
                 errors.Add($"Line {i + 1}: {host} is listed more than once");
@@ -51,7 +59,9 @@ public static class SwitchListParser
                 Id = entries.Count + 1,
                 Host = host,
                 Port = port,
-                Type = type,
+                PortFromList = portFromList,
+                ListedType = type?.Key ?? "",
+                Type = type?.Key ?? "",
                 Name = Col(2).Length > 0 ? Col(2) : host,
                 NameFromList = Col(2).Length > 0,
                 Firmware = Col(3).Length > 0 ? Col(3) : null,
@@ -61,26 +71,13 @@ public static class SwitchListParser
         return (entries, errors);
     }
 
-    public static bool TryParseType(string s, out SwitchType type)
-    {
-        switch (s.Trim().ToLowerInvariant().Replace(" ", "").Replace("-", ""))
-        {
-            case "fortiswitch": case "forti": case "fsw": case "fortinet":
-                type = SwitchType.FortiSwitch; return true;
-            case "cbs": case "cisco": case "ciscocbs": case "cbs250": case "cbs350":
-                type = SwitchType.CiscoCbs; return true;
-            default:
-                type = default; return false;
-        }
-    }
-
-    private static (string Host, int Port) SplitHostPort(string s, int defaultPort)
+    public static (string Host, int Port, bool FromList) SplitHostPort(string s, int defaultPort)
     {
         // Only treat ':' as a port separator when there is exactly one (not IPv6).
         int idx = s.LastIndexOf(':');
         if (idx > 0 && s.IndexOf(':') == idx && int.TryParse(s[(idx + 1)..], out var p) && p is > 0 and < 65536)
-            return (s[..idx], p);
-        return (s, defaultPort);
+            return (s[..idx], p, true);
+        return (s, defaultPort, false);
     }
 
     /// <summary>Network address in CIDR form for IPv4 hosts (DNS names are resolved); otherwise the host itself.</summary>

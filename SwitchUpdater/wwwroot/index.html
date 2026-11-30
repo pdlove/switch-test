@@ -13,8 +13,7 @@
     <button data-tab="run" class="active">Run</button>
     <button data-tab="list">Switch list</button>
     <button data-tab="settings">Settings</button>
-    <button data-tab="forti">FortiSwitch</button>
-    <button data-tab="cbs">Cisco CBS</button>
+    <button data-tab="types">Switch types</button>
   </nav>
   <div class="topbar-right">
     <span id="tftpBadge" class="badge">TFTP</span>
@@ -27,12 +26,12 @@
   <!-- ================= RUN ================= -->
   <section id="tab-run" class="tab active">
     <div class="toolbar">
-      <button id="startBtn" class="primary">Start</button>
+      <button id="startBtn" class="primary" title="Run the pending switches (only the ticked ones when any are ticked)">Start</button>
       <button id="stopBtn" title="Let switches in progress finish, start no new ones">Stop after running</button>
       <button id="abortBtn" class="danger" title="Disconnect immediately. Avoid while firmware is being written!">Abort now</button>
       <span class="sep"></span>
-      <button id="retryBtn">Retry failed</button>
-      <button id="resetBtn">Reset all</button>
+      <button id="retryBtn" title="Set failed and cancelled switches back to pending (only among the ticked ones when any are ticked)">Retry failed</button>
+      <button id="resetBtn" title="Set switches back to pending (only the ticked ones when any are ticked)">Reset all</button>
       <button id="scriptBtn" title="Send the same commands to the ticked switches">Run script on selected…</button>
       <span class="sep"></span>
       <label class="inline">Subnets at a time <input id="subnetsInput" type="number" min="1" max="256"></label>
@@ -40,9 +39,15 @@
       <label class="inline"><input type="checkbox" data-quick="doBackup"> Backup</label>
       <label class="inline"><input type="checkbox" data-quick="doPreCommands"> Pre-cmds</label>
       <label class="inline"><input type="checkbox" data-quick="doUpgrade"> Upgrade</label>
+      <select id="modeSelect" data-quick="upgradeMode" title="Stage only: download and install without rebooting, on types that support it. Activate staged: reboot into the staged image (switches with nothing staged get a full update).">
+        <option value="Full">Full update</option>
+        <option value="StageOnly">Stage only (no reboot)</option>
+        <option value="ActivateStaged">Activate staged</option>
+      </select>
       <label class="inline"><input type="checkbox" data-quick="doPostCommands"> Post-cmds</label>
     </div>
     <div id="summary" class="summary"></div>
+    <div id="modeNote" class="mode-note" hidden></div>
 
     <div class="split">
       <div class="left">
@@ -92,6 +97,7 @@
             <dt>Subnet</dt><dd id="dSubnet"></dd>
             <dt>Version</dt><dd id="dVersion"></dd>
             <dt>Firmware file</dt><dd id="dFirmware" class="mono small"></dd>
+            <dt>Staged</dt><dd id="dStaged" class="small"></dd>
             <dt>Backup file</dt><dd id="dBackup" class="mono small"></dd>
           </dl>
           <div class="log-head">
@@ -108,8 +114,9 @@
   <section id="tab-list" class="tab">
     <fieldset class="lockable">
       <p class="help">
-        One switch per line: <b>host[:port], type, name, firmware file, subnet</b>. Only host and type are required.
-        Type is <b>fortiswitch</b> or <b>cbs</b>. Separate fields with commas, semicolons or tabs; lines starting with # are ignored.
+        One switch per line: <b>host[:port], type, name, firmware file, subnet</b>. Only the host is required.
+        Type is a key, name or alias from the <a href="#" data-goto="types">Switch types</a> tab (currently <span id="typeKeys" class="mono"></span>),
+        or <b>auto</b> / empty to detect it when connecting. Separate fields with commas, semicolons or tabs; lines starting with # are ignored.
         Without a name, the switch's hostname is used. Without a subnet, it is worked out from the IP and the prefix length on the Settings tab.
       </p>
       <div class="toolbar">
@@ -141,11 +148,39 @@
     </form>
   </section>
 
-  <section id="tab-forti" class="tab">
-    <fieldset class="lockable" id="profile-fortiSwitch"></fieldset>
-  </section>
-  <section id="tab-cbs" class="tab">
-    <fieldset class="lockable" id="profile-ciscoCbs"></fieldset>
+  <!-- ================= SWITCH TYPES ================= -->
+  <section id="tab-types" class="tab">
+    <div class="types-layout">
+      <div class="type-nav">
+        <div id="typeList" class="type-list"></div>
+        <fieldset class="lockable type-nav-buttons">
+          <button type="button" id="newTypeBtn">New type…</button>
+          <button type="button" id="moveTypeUp" title="Move up (types are tried in this order when detecting 'auto' switches)">↑</button>
+          <button type="button" id="moveTypeDown" title="Move down">↓</button>
+        </fieldset>
+        <fieldset class="lockable type-nav-buttons">
+          <label class="button" title="Add or update types from .json files (one type, an array, or an export)">Import…
+            <input type="file" id="importTypes" accept=".json,application/json" multiple hidden></label>
+          <a class="button" id="exportType" title="Download the selected type as JSON (no password)">Export</a>
+          <a class="button" href="/api/types/export" download title="Download all types as one JSON file">Export all</a>
+        </fieldset>
+        <p class="help small">Switches listed as <b>auto</b> are matched against the types' identify regexes, top to bottom.</p>
+      </div>
+      <div>
+        <fieldset class="lockable" id="typeForm"></fieldset>
+        <div class="card test-card">
+          <div class="card-title">Test on a switch</div>
+          <p class="help small">Logs in with the settings above (saved or not) and runs only the session init, identify and version commands,
+            to show what the regexes find. Nothing is changed on the switch.</p>
+          <div class="toolbar">
+            <input type="text" id="testHost" class="mono" placeholder="host[:port]" style="width:200px">
+            <input type="password" id="testPassword" placeholder="password (default: the one set)" autocomplete="off" style="width:240px">
+            <button type="button" id="testBtn" class="primary">Test</button>
+          </div>
+          <div id="testResult"></div>
+        </div>
+      </div>
+    </div>
   </section>
 </main>
 
@@ -158,6 +193,21 @@
     <div class="toolbar right">
       <button type="button" id="pwCancel">Cancel</button>
       <button type="submit" class="primary">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="newTypeDialog">
+  <form method="dialog" id="newTypeForm">
+    <h3>New switch type</h3>
+    <div class="row"><label for="ntName">Name</label><input type="text" id="ntName" placeholder="e.g. Aruba 2930F" required></div>
+    <div class="row"><label for="ntKey">Key</label><input type="text" id="ntKey" class="mono" placeholder="e.g. aruba" required pattern="[a-z0-9][a-z0-9_\-]{0,31}"></div>
+    <div class="row"><label for="ntFrom">Start from</label><select id="ntFrom"></select></div>
+    <p class="help small">The key is what you write in the switch list's type column. Starting from a copy keeps its commands and regexes,
+      so a similar model only needs a few changes. Then use <b>Test on a switch</b> to check the identify and version regexes.</p>
+    <div class="toolbar right">
+      <button type="button" id="ntCancel">Cancel</button>
+      <button type="submit" class="primary">Create</button>
     </div>
   </form>
 </dialog>

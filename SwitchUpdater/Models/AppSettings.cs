@@ -29,6 +29,8 @@ public sealed class AppSettings
     public bool DoUpgrade { get; set; } = true;
     public bool DoPostCommands { get; set; } = true;
     public bool SkipIfOnTargetVersion { get; set; } = true;
+    /// <summary>Full update, stage only (no reboot), or activate what was staged.</summary>
+    public UpgradeMode UpgradeMode { get; set; } = UpgradeMode.Full;
     public bool AbortOnPreCommandError { get; set; } = true;
 
     public int SshConnectTimeoutSeconds { get; set; } = 30;
@@ -44,14 +46,29 @@ public sealed class AppSettings
 
     public string LogFolder { get; set; } = Path.Combine(DataFolder, "logs");
 
-    public string SwitchListText { get; set; } = "# host, type (fortiswitch|cbs), name (optional), firmware file (optional), subnet (optional)\n" +
+    public string SwitchListText { get; set; } = "# host, type (fortiswitch|cbs|auto, optional), name (optional), firmware file (optional), subnet (optional)\n" +
         "# 10.0.1.10, fortiswitch, core-sw1, FSW_148F-v7-build0453-FORTINET.out\n" +
-        "# 10.0.1.20, cbs, access-sw1\n";
+        "# 10.0.1.20, cbs, access-sw1\n" +
+        "# 10.0.1.30\n";
 
-    public TypeProfile FortiSwitch { get; set; } = TypeProfile.DefaultFortiSwitch();
-    public TypeProfile CiscoCbs { get; set; } = TypeProfile.DefaultCiscoCbs();
+    /// <summary>Switch types, in the order they are tried when detecting a type.</summary>
+    public List<TypeProfile> Types { get; set; } = [.. TypeProfile.BuiltIns()];
 
-    public TypeProfile Profile(SwitchType type) => type == SwitchType.FortiSwitch ? FortiSwitch : CiscoCbs;
+    public TypeProfile? Profile(string key) => Types.FirstOrDefault(t => string.Equals(t.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Display text for an entry's type: "FortiSwitch", "auto", or "auto → FortiSwitch" once detected.</summary>
+    public string TypeText(SwitchEntry e)
+    {
+        var name = e.Type.Length == 0 ? "" : Profile(e.Type)?.Name ?? e.Type;
+        return !e.AutoDetect ? name : name.Length == 0 ? "auto" : $"auto → {name}";
+    }
+
+    /// <summary>Finds a type by key, display name or alias (ignoring case, spaces and dashes).</summary>
+    public TypeProfile? FindType(string name)
+    {
+        var n = TypeProfile.NormalizeName(name);
+        return n.Length == 0 ? null : Types.FirstOrDefault(t => t.Names().Contains(n));
+    }
 
     // ---- persistence (SQLite; properties marked [NotPersisted], i.e. passwords, are never saved) ----
 

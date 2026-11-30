@@ -77,12 +77,12 @@ public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJ
         try
         {
             Directory.CreateDirectory(RunLogFolder);
-            var sb = new StringBuilder("Name,Hostname,Host,Type,Subnet,Status,Stage,Model,VersionBefore,VersionAfter,BackupFile,Elapsed,Message\n");
+            var sb = new StringBuilder("Name,Hostname,Host,Type,Subnet,Status,Stage,Model,VersionBefore,VersionAfter,BackupFile,StagedFirmware,Elapsed,Message\n");
             foreach (var e in entries)
                 sb.AppendLine(string.Join(',', new[]
                 {
-                    e.Name, e.Hostname, e.HostText, e.Type.Text(), e.Subnet, e.Status.ToString(), e.Stage.Text(), e.Model,
-                    e.VersionBefore, e.VersionAfter, e.BackupFile, e.Elapsed, e.Message,
+                    e.Name, e.Hostname, e.HostText, settings.TypeText(e), e.Subnet, e.Status.ToString(), e.Stage.Text(), e.Model,
+                    e.VersionBefore, e.VersionAfter, e.BackupFile, e.StagedFirmware, e.Elapsed, e.Message,
                 }.Select(Csv)));
             File.WriteAllText(Path.Combine(RunLogFolder, "summary.csv"), sb.ToString());
         }

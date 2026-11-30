@@ -1,7 +1,7 @@
 # SwitchUpdater
 
-Web-based tool that upgrades FortiSwitch and Cisco CBS (250/350) switches over SSH, using its own built-in TFTP server,
-and backs up their configuration. It runs on Windows, Linux and macOS (.NET 10).
+Web-based tool that upgrades switches over SSH, using its own built-in TFTP server, and backs up their configuration.
+FortiSwitch and Cisco CBS (250/350) are built in; other models can be added as switch types without code changes. It runs on Windows, Linux and macOS (.NET 10).
 
 Run it on the machine that serves TFTP today, then open `http://<server>:5280`.
 
@@ -46,8 +46,17 @@ dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=tru
 - **TFTP address given to switches:** leave it empty to use this server's address on the route to each switch.
   Set it explicitly to override that, or when using an external TFTP server (progress and backup checks are then unavailable).
 
+## Selected switches
+Tick switches in the Run table (shift-click ticks a range, the header box ticks all). While any are ticked:
+- **Start N selected** runs only the ticked switches that are pending.
+- **Reset N selected** and **Retry failed (selected)** only touch the ticked switches.
+- **Run script on N selected…** sends commands to them (below).
+
+With nothing ticked, the buttons act on the whole list as before. **Reset all** asks first if any switch has results.
+Applying a changed switch list clears the ticks, because switches are renumbered.
+
 ## Run a script on selected switches
-Tick switches in the Run table (shift-click ticks a range, the header box ticks all), then **Run script on N selected…**.
+Tick switches, then **Run script on N selected…**.
 - **Commands:** one per line, e.g. `execute reboot` (FortiSwitch) or `reload` (CBS). (y/n) prompts are answered and `{hostname}`-style placeholders work.
 - **Order:** the same subnet scheduling as an update run applies. The type check runs first, so a wrong-type entry never gets the commands.
 - **Errors:** a command that reports an error stops the script on that switch.
@@ -67,7 +76,8 @@ Tick switches in the Run table (shift-click ticks a range, the header box ticks 
 ## Stages per switch
 1. **Starting**: SSH login (handles the CBS in-shell `User Name:`/`Password:` prompts and the Forti login banner)
 2. **Fetching Switch Information**:
-   - type check: a switch listed with the wrong type is refused
+   - type check: a switch listed with the wrong type is refused (the message says which type it looks like)
+   - `auto` switches: the type is detected instead (see Switch types)
    - hostname, read on first connection
    - current version
    - if the switch already runs the target version, the upgrade and the pre/post-update commands are skipped
@@ -81,21 +91,80 @@ Tick switches in the Run table (shift-click ticks a range, the header box ticks 
 
 At most *N* subnets are processed at once, and only one switch per subnet at a time. Each subnet runs in list order.
 
+## Staged deployments
+For switch types that can install firmware without rebooting, the update can be split into two runs, chosen with the
+firmware mode next to **Upgrade** on the Run tab:
+1. **Stage only (no reboot)**, e.g. during the day: backup, then the type's *stage commands* download and install the image.
+   The switches keep running. Pre/post-update commands are not run.
+   Types without stage commands are skipped with a warning; switches already on the target version or already staged are skipped too.
+2. **Activate staged**, in the maintenance window: backup, pre-update commands, the *activate commands* (reboot),
+   version check, post-update commands. Switches with nothing staged (or a different firmware staged, or a type that can't stage)
+   get a full update instead, so one Activate run finishes the whole list.
+
+What is staged is remembered per switch address in `settings.db`, so it survives restarts and list edits. The Run table shows
+`staged: <file>` in the After column; the switch details have a **Forget** link for when an image was activated or removed by hand.
+Note that on a CBS, `boot system` makes the new image active at the *next* reboot, whatever causes it.
+
+Cisco CBS stages out of the box (`boot system tftp://…` / `reload`). FortiSwitch has no stage commands by default because
+`execute restore image` downloads and reboots in one step. If your FortiSwitchOS release can write the image to the other partition
+without rebooting, enter those commands on its Switch types page and test them on one switch first.
+
+## Switch types
+Everything vendor-specific is on the **Switch types** tab: login, firmware, how to recognise the switch, and the commands.
+- **New type…** starts blank, as a copy of an existing type, or from built-in defaults. Give it a name and a key (the word used in the switch list).
+  Other names (aliases) can also be accepted in the list.
+- **Test on a switch** logs in with the type's settings (saved or not) and runs only the session init, identify and version commands.
+  It shows what the identify, hostname and version regexes found, and which other types would also match. Nothing is changed on the switch.
+- **Detection:** switches listed as `auto` (or with no type) are matched against each type's identify regex, in the order of the list
+  (use ↑/↓ to change it). One login is made per username/password/port in use; a rejected login just moves on to the next type.
+  Starting a run with `auto` switches asks for the passwords of all detectable types.
+- **Restore default commands and patterns** is available for the built-in types.
+
+### Switch type files (import / export)
+**Export** downloads the selected type as JSON, **Export all** downloads every type in one file, and **Import…** adds or updates
+types from one or more `.json` files. Importing a type whose key already exists asks before overwriting it.
+Passwords are never exported, and a password in an imported file is ignored.
+
+A file holds one type, an array of types, or an exported file. Writing one by hand is easiest with `basedOn`,
+which starts from an existing or built-in type, so only the differences are needed:
+```jsonc
+// switch-type-cbs-lab.json
+{
+  "basedOn": "cbs",                         // copy everything from the Cisco CBS type (except its aliases)...
+  "key": "cbs-lab",                         // ...then change these
+  "displayName": "CBS lab",
+  "aliases": ["lab-switch"],                // optional; a list or "a, b"
+  "targetVersion": "3.4.1",
+  "postUpdateCommands": ["write memory"]    // commands: a list of lines, or one string with \n
+}
+```
+- `key` is required. Without `basedOn`, fields that are left out are empty, apart from generic defaults (port 22, user `admin`).
+- Field names are the ones in an export: `username`, `port`, `firmwareFile`, `targetVersion`, `backupFileName`, `sessionInitCommands`,
+  `identifyCommand`, `identifyPattern`, `hostnamePattern`, `versionCommand`, `versionPattern`, `backupCommands`, `preUpdateCommands`,
+  `upgradeCommands`, `postUpdateCommands`, `stageCommands`, `activateCommands`, `errorPattern`, `confirmResponse`.
+  A misspelled field is reported, not ignored.
+- `//` comments and trailing commas are allowed. Remember to double backslashes in regexes (`"\\d+"`).
+- The file is checked like the Save button (unique keys and names, valid regexes); if anything is wrong, nothing is imported.
+
 ## Switch list
 ```
 # host[:port], type, name, firmware file, subnet
 10.0.1.10, fortiswitch, , FSW_148F-v7-build0453-FORTINET.out
 10.0.1.20, cbs
 10.0.2.20, cbs, access-sw2, , building-B
+10.0.2.30
+10.0.2.31, auto, access-sw3
 ```
+- The type is a type's key, name or alias (e.g. `fortiswitch`, `forti`, `cbs`, `cisco`). Without one, or with `auto`, it is detected.
 - Without a name, the switch's hostname is used.
 - Without a subnet, it's calculated from the IP and the prefix length (default /24).
 
-## Default commands (editable on the FortiSwitch / Cisco CBS tabs)
+## Default commands (editable on the Switch types tab)
 | | FortiSwitch | Cisco CBS |
 |---|---|---|
 | Backup | `execute backup config tftp {backupfile} {tftp}` | `copy running-config tftp://{tftp}/{backupfile}` |
 | Upgrade | `execute restore image tftp {firmware} {tftp}` | `boot system tftp://{tftp}/{firmware}` then `reload` |
+| Stage / Activate | (none) | `boot system tftp://{tftp}/{firmware}` / `reload` |
 | Version | `get system status` | `show version` |
 
 Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
@@ -103,4 +172,6 @@ Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
 ## Data
 - **Settings:** a SQLite database, `settings.db`, in `%APPDATA%\SwitchUpdater` or `~/.config/SwitchUpdater`.
   Passwords are never saved. Missing passwords are asked for when you press Start.
+  Settings from versions before switch types existed are carried over to the built-in types automatically.
+- **Staged firmware:** the `staged` table in `settings.db` (switch address, firmware file, time).
 - **Run output:** each run writes the full SSH transcript per switch and a `summary.csv` to the log folder.

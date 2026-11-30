@@ -12,8 +12,11 @@ public static class Api
 {
     public record LoginRequest(string? Password);
     public record ListRequest(string Text);
-    public record Credential(SwitchType Type, string? Username, string Password);
-    public record StartRequest(List<Credential>? Credentials);
+    public record Credential(string Type, string? Username, string Password);
+    /// <summary><see cref="Ids"/> null = all switches; otherwise only the selected ones.</summary>
+    public record StartRequest(List<Credential>? Credentials, List<int>? Ids);
+    public record IdsRequest(List<int>? Ids);
+    public record TypeTestRequest(TypeProfile? Profile, string? Host, string? Password);
     public record ScriptRequest(List<int>? Ids, string? Script, bool WaitForReboot, List<Credential>? Credentials);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -91,8 +94,70 @@ public static class Api
             var err = Validate(incoming) ?? st.UpdateSettings(incoming);
             return err is null ? Results.Json(st.Settings, Json) : Results.BadRequest(new { error = err });
         });
-        api.MapPost("/profiles/{type}/defaults", (SwitchType type, AppState st) =>
+        api.MapPost("/types/{type}/defaults", (string type, AppState st) =>
             st.RestoreDefaults(type) is { } err ? Results.BadRequest(new { error = err }) : Results.Json(st.Settings, Json));
+        api.MapGet("/types/templates", () => Results.Json(TypeProfile.BuiltIns(), Json));
+
+        // Export: one type (?key=cbs) or all of them, as a JSON file without passwords.
+        api.MapGet("/types/export", (string? key, AppState st) =>
+        {
+            var types = key is null ? st.Settings.Types : st.Settings.Types.Where(t => t.Key == key).ToList();
+            if (types.Count == 0) return Results.NotFound(new { error = $"Unknown type '{key}'" });
+            var name = key is null ? "switch-types.json" : $"switch-type-{key}.json";
+            return Results.File(System.Text.Encoding.UTF8.GetBytes(TypeJson.Export(types, single: key is not null)), "application/json", name);
+        });
+
+        // Import: body is the file's text. Existing keys are only overwritten with ?replace=true;
+        // otherwise the answer is 409 with the conflicting types, so the UI can ask first.
+        api.MapPost("/types/import", async (HttpContext ctx, bool? replace, AppState st) =>
+        {
+            using var reader = new StreamReader(ctx.Request.Body);
+            var text = await reader.ReadToEndAsync();
+            List<TypeProfile> imported;
+            List<string> notes;
+            try
+            {
+                (imported, notes) = TypeJson.Import(text, st.Settings);
+            }
+            catch (FormatException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+
+            var existing = imported.Where(t => st.Settings.Profile(t.Key) is not null).ToList();
+            if (existing.Count > 0 && replace != true)
+                return Results.Json(new
+                {
+                    error = "These types already exist",
+                    conflicts = existing.Select(t => st.Settings.Profile(t.Key)!.Name),
+                }, Json, statusCode: StatusCodes.Status409Conflict);
+
+            // Work on a copy, so a file that fails validation changes nothing.
+            var copy = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(st.Settings, Json), Json)!;
+            foreach (var t in imported)
+            {
+                int i = copy.Types.FindIndex(x => x.Key == t.Key);
+                if (i >= 0) copy.Types[i] = t;
+                else copy.Types.Add(t);
+            }
+            var err = Validate(copy) ?? st.UpdateSettings(copy);
+            if (err is not null) return Results.BadRequest(new { error = err });
+            return Results.Json(new
+            {
+                added = imported.Except(existing).Select(t => t.Name),
+                replaced = existing.Select(t => t.Name),
+                notes,
+                settings = st.Settings,
+            }, Json);
+        });
+        api.MapPost("/types/test", async (TypeTestRequest req, AppState st, CancellationToken ct) =>
+        {
+            if (req.Profile is null || string.IsNullOrWhiteSpace(req.Host)) return Results.BadRequest(new { error = "Enter a switch address" });
+            var p = req.Profile;
+            p.Password = !string.IsNullOrEmpty(req.Password) ? req.Password : st.Settings.Profile(p.Key)?.Password ?? "";
+            if (p.Password.Length == 0) return Results.BadRequest(new { error = $"Enter the password for '{p.Username}'" });
+            return Results.Json(await TypeTester.RunAsync(st.Settings, p, req.Host, ct), Json);
+        });
 
         api.MapPost("/credentials", (List<Credential> creds, AppState st) =>
         {
@@ -107,15 +172,19 @@ public static class Api
         {
             foreach (var c in req?.Credentials ?? [])
                 if (!string.IsNullOrEmpty(c.Password)) st.SetCredentials(c.Type, c.Username, c.Password);
-            return st.Start() switch
+            var ids = req?.Ids;
+            var count = st.PendingTargets(ids).Count;
+            return st.Start(ids) switch
             {
-                AppState.StartResult.Started => Results.Ok(),
-                AppState.StartResult.PasswordsMissing => Results.Json(new
+                AppState.StartResult.Started => Results.Ok(new { count }),
+                AppState.StartResult.PasswordsMissing => MissingPasswords(st, st.PendingTargets(ids)),
+                AppState.StartResult.NothingPending => Results.BadRequest(new
                 {
-                    error = "Passwords required",
-                    missing = st.MissingPasswords().Select(t => new { type = t, name = t.Text(), username = st.Settings.Profile(t).Username }),
-                }, Json, statusCode: StatusCodes.Status409Conflict),
-                AppState.StartResult.NothingPending => Results.BadRequest(new { error = "Nothing pending. Use Reset all or Retry failed first." }),
+                    error = ids is null
+                        ? "Nothing pending. Use Reset or Retry failed first."
+                        : "None of the selected switches is pending. Use Reset selected or Retry failed first.",
+                }),
+                AppState.StartResult.NoSelection => Results.BadRequest(new { error = "No switches selected." }),
                 _ => Results.BadRequest(new { error = "A run is already in progress." }),
             };
         });
@@ -127,11 +196,7 @@ public static class Api
             return st.StartScript(ids, req.Script ?? "", req.WaitForReboot) switch
             {
                 AppState.StartResult.Started => Results.Ok(),
-                AppState.StartResult.PasswordsMissing => Results.Json(new
-                {
-                    error = "Passwords required",
-                    missing = st.MissingPasswords(st.ByIds(ids)).Select(t => new { type = t, name = t.Text(), username = st.Settings.Profile(t).Username }),
-                }, Json, statusCode: StatusCodes.Status409Conflict),
+                AppState.StartResult.PasswordsMissing => MissingPasswords(st, st.ByIds(ids)),
                 AppState.StartResult.NoSelection => Results.BadRequest(new { error = "No switches selected." }),
                 AppState.StartResult.NoCommands => Results.BadRequest(new { error = "The script has no commands." }),
                 _ => Results.BadRequest(new { error = "A run is already in progress." }),
@@ -139,11 +204,19 @@ public static class Api
         });
         api.MapPost("/stop", (AppState st) => { st.StopAfterCurrent(); return Results.Ok(); });
         api.MapPost("/abort", (AppState st) => { st.Abort(); return Results.Ok(); });
-        api.MapPost("/reset", (AppState st) => st.ResetAll() is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
-        api.MapPost("/retry", (AppState st) => st.RetryFailed() is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
+        // Without a body (or with "ids": null) these act on all switches.
+        api.MapPost("/reset", (IdsRequest? req, AppState st) => st.Reset(req?.Ids) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
+        api.MapPost("/retry", (IdsRequest? req, AppState st) => st.RetryFailed(req?.Ids) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
+        api.MapPost("/forget-staged", (IdsRequest? req, AppState st) => st.ForgetStaged(req?.Ids) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 
         api.MapGet("/tftp/files", (TftpServer tftp) => Results.Json(tftp.ListFiles(), Json));
     }
+
+    private static IResult MissingPasswords(AppState st, IEnumerable<SwitchEntry> entries) => Results.Json(new
+    {
+        error = "Passwords required",
+        missing = st.MissingPasswords(entries).Select(t => new { type = t.Key, name = t.Name, username = t.Username }),
+    }, Json, statusCode: StatusCodes.Status409Conflict);
 
     private static string? Validate(AppSettings s)
     {
@@ -157,14 +230,29 @@ public static class Api
         if (s.ConnectAttempts is < 1 or > 20) return "Connect attempts must be 1-20";
         if (s.CommandTimeoutSeconds < 10) return "Command timeout must be at least 10 seconds";
         if (string.IsNullOrWhiteSpace(s.TftpRootFolder) || string.IsNullOrWhiteSpace(s.TftpBackupFolder)) return "TFTP folders are required";
-        if (s.FortiSwitch is null || s.CiscoCbs is null) return "Profiles missing";
-        foreach (var p in new[] { s.FortiSwitch, s.CiscoCbs })
+        if (s.Types is not { Count: > 0 }) return "At least one switch type is required";
+        var names = new Dictionary<string, string>();
+        foreach (var p in s.Types)
+        {
+            p.Key = p.Key.Trim().ToLowerInvariant();
+            p.DisplayName = p.DisplayName.Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(p.Key, "^[a-z0-9][a-z0-9_-]{0,31}$"))
+                return $"Type key '{p.Key}' must be 1-32 lower-case letters, digits, '-' or '_'";
+            if (p.Port is < 1 or > 65535) return $"{p.Name}: SSH port must be 1-65535";
+            foreach (var n in p.Names())
+            {
+                if (n == TypeProfile.AutoKey) return $"{p.Name}: 'auto' is reserved for type detection";
+                if (names.TryGetValue(n, out var other) && other != p.Key) return $"The name '{n}' is used by both {other} and {p.Key}";
+                names[n] = p.Key;
+            }
+            if (s.Types.Count(t => t.Key == p.Key) > 1) return $"Type key '{p.Key}' is used twice";
             foreach (var rx in new[] { p.IdentifyPattern, p.HostnamePattern, p.VersionPattern, p.ErrorPattern })
             {
                 if (string.IsNullOrWhiteSpace(rx)) continue;
                 try { _ = new System.Text.RegularExpressions.Regex(rx); }
-                catch (ArgumentException ex) { return $"Invalid regex '{rx}': {ex.Message}"; }
+                catch (ArgumentException ex) { return $"{p.Name}: invalid regex '{rx}': {ex.Message}"; }
             }
+        }
         return null;
     }
 
@@ -181,11 +269,8 @@ public static class Api
             lastError = st.LastError,
             listErrors = st.ListErrors,
             uiPasswordFromConfig = cfg["UiPassword"] is { Length: > 0 },
-            passwordsSet = new
-            {
-                fortiSwitch = st.Settings.FortiSwitch.Password.Length > 0,
-                ciscoCbs = st.Settings.CiscoCbs.Password.Length > 0,
-            },
+            listVersion = st.ListVersion,
+            types = st.Settings.Types.Select(t => new { t.Key, name = t.Name, passwordSet = t.Password.Length > 0, t.CanStage, t.CanIdentify }),
             counts = new
             {
                 total = list.Count,
@@ -214,7 +299,8 @@ public static class Api
             },
             switches = list.Select(e => new
             {
-                e.Id, e.Name, e.Hostname, host = e.HostText, type = e.Type, typeText = e.Type.Text(), e.Subnet,
+                e.Id, e.Name, e.Hostname, host = e.HostText, type = e.Type, typeText = st.Settings.TypeText(e), e.AutoDetect, e.Subnet,
+                e.StagedFirmware, e.StagedAt,
                 e.Status, e.Stage, stageText = e.Stage.Text(), e.Message, e.Progress, e.TransferBytes, e.TransferTotal,
                 e.VersionBefore, e.VersionAfter, e.Model, e.Elapsed, e.SshUser, e.SshServerVersion, e.SshHostKey,
                 e.SshConnected, e.BackupFile, firmware = e.FirmwareUsed,

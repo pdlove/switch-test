@@ -9,7 +9,7 @@ async function api(method, url, body) {
   const res = await fetch(url, {
     method,
     headers: { "X-Requested-With": "SwitchUpdater", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body), // strings: already JSON text
   });
   if (res.status === 401) { location.href = "/login.html"; throw new Error("Not logged in"); }
   let data = null;
@@ -33,6 +33,8 @@ function toast(msg, isError = false) {
   toastTimer = setTimeout(() => (t.hidden = true), isError ? 6000 : 3000);
 }
 
+function fmtDate(d) { return d ? new Date(d).toLocaleString() : ""; }
+
 function fmtBytes(n) {
   if (n == null) return "";
   if (n < 1024) return n + " B";
@@ -51,14 +53,16 @@ function progressHtml(pct, bytes, total, cls = "") {
 let state = null;
 let settings = null;
 let selectedId = null;
-const ticked = new Set();     // switches ticked for "Run script on selected"
+const ticked = new Set();     // ticked switches: Start / Reset / Retry / Run script act on these when any are ticked
 let lastTicked = null;        // anchor for shift-click ranges
+let listVersion = null;       // switch ids are reassigned when the list is re-applied: drop the ticks then
+const MODE_TEXT = { Full: "Full update", StageOnly: "Stage only", ActivateStaged: "Activate staged" };
 
 // ---------------------------------------------------------------- tabs
 function showTab(name) {
   $$(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + name));
-  if (name === "forti" || name === "cbs") loadFirmwareList();
+  if (name === "types") loadFirmwareList();
 }
 $("#tabs").addEventListener("click", e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 document.addEventListener("click", e => {
@@ -78,16 +82,28 @@ function connect() {
   };
 }
 
+function selectionIds() { return ticked.size ? [...ticked] : null; }
+
 function render() {
   if (!state) return;
   const running = state.isRunning;
+  if (listVersion !== state.listVersion) {
+    if (listVersion !== null && ticked.size) toast("The switch list changed, so the selection was cleared");
+    listVersion = state.listVersion;
+    ticked.clear();
+    lastTicked = null;
+  }
 
-  // toolbar
+  // toolbar: with ticked switches, Start / Reset / Retry act on those only
+  const n = ticked.size;
   $("#startBtn").disabled = running;
+  $("#startBtn").textContent = n ? `Start ${n} selected` : "Start";
   $("#stopBtn").disabled = !running || state.isStopping;
   $("#abortBtn").disabled = !running;
   $("#retryBtn").disabled = running;
+  $("#retryBtn").textContent = n ? "Retry failed (selected)" : "Retry failed";
   $("#resetBtn").disabled = running;
+  $("#resetBtn").textContent = n ? `Reset ${n} selected` : "Reset all";
   $("#scriptBtn").disabled = running || ticked.size === 0;
   $("#scriptBtn").textContent = ticked.size ? `Run script on ${ticked.size} selected…` : "Run script on selected…";
   $("#subnetsInput").disabled = running;
@@ -101,6 +117,8 @@ function render() {
   if (!t.enabled) { tb.textContent = "TFTP off"; tb.className = "badge"; tb.title = "Built-in TFTP server disabled"; }
   else if (t.listening) { tb.textContent = `TFTP :${t.port}`; tb.className = "badge ok"; tb.title = `Serving ${t.root}\nBackups to ${t.backups}`; }
   else { tb.textContent = `TFTP :${t.port} error`; tb.className = "badge bad"; tb.title = t.error || ""; }
+
+  renderModeNote();
 
   // summary
   const c = state.counts;
@@ -122,6 +140,22 @@ function render() {
     $("#listErrors").dataset.v = state.listErrors;
   }
   renderCredentialState();
+  renderTypeNav();
+}
+
+function renderModeNote() {
+  const mode = settings?.upgradeMode ?? "Full";
+  const note = $("#modeNote");
+  $("#modeSelect").classList.toggle("dim", !settings?.doUpgrade);
+  if (!settings?.doUpgrade || mode === "Full") { note.hidden = true; return; }
+  const cannot = state.types.filter(t => !t.canStage).map(t => t.name);
+  const staged = state.switches.filter(s => s.stagedFirmware).length;
+  note.hidden = false;
+  note.innerHTML = mode === "StageOnly"
+    ? `<b>Stage only:</b> firmware is downloaded and installed but the switches are not rebooted; pre/post-update commands wait for the Activate run.` +
+      (cannot.length ? ` ${esc(cannot.join(", "))} can't stage and will be skipped.` : "")
+    : `<b>Activate staged:</b> ${staged} switch${staged === 1 ? " has" : "es have"} staged firmware and will reboot into it.
+       Others get a full update.`;
 }
 
 function stageCell(s) {
@@ -148,7 +182,8 @@ function renderSwitches() {
       <td class="mono small">${esc(s.subnet)}</td>
       <td class="stage-col">${stageCell(s)}</td>
       <td class="mono small">${esc(s.versionBefore)}</td>
-      <td class="mono small">${esc(s.versionAfter)}</td>
+      <td class="mono small">${s.versionAfter ? esc(s.versionAfter)
+        : s.stagedFirmware ? `<span class="staged" title="Staged ${esc(fmtDate(s.stagedAt))}; activates at the next reboot">staged: ${esc(s.stagedFirmware)}</span>` : ""}</td>
       <td class="num">${esc(s.elapsed)}</td>
       <td class="msg" title="${esc(s.message)}">${esc(s.message)}</td>
     </tr>`).join("");
@@ -215,7 +250,7 @@ $("#scriptBtn").addEventListener("click", () => {
     (names.length > 8 ? names.slice(0, 8).join(", ") + `, and ${names.length - 8} more` : names.join(", "));
   const types = [...new Set(sel.map(s => s.typeText))];
   $("#scriptMixed").hidden = types.length < 2;
-  $("#scriptMixed").textContent = `The selection mixes ${types.join(" and ")} switches, which use different commands (e.g. FortiSwitch "execute reboot", CBS "reload").`;
+  $("#scriptMixed").textContent = `The selection mixes ${types.join(" and ")} switches, which may need different commands (e.g. FortiSwitch "execute reboot", CBS "reload").`;
   $("#scriptText").value = settings?.scriptText ?? "execute reboot";
   $("#scriptWait").checked = !!settings?.scriptWaitForReboot;
   $("#scriptDialog").showModal();
@@ -286,7 +321,14 @@ function renderDetail() {
   $("#dVersion").textContent = s.versionBefore || s.versionAfter ? `${s.versionBefore}  →  ${s.versionAfter}` : "";
   $("#dFirmware").textContent = s.firmware;
   $("#dBackup").textContent = s.backupFile;
+  $("#dStaged").innerHTML = s.stagedFirmware
+    ? `<span class="mono">${esc(s.stagedFirmware)}</span> since ${esc(fmtDate(s.stagedAt))}
+       <button type="button" class="link" id="forgetStaged" ${state.isRunning ? "disabled" : ""} title="Use this if the image was activated or removed outside this tool">Forget</button>`
+    : "—";
 }
+document.addEventListener("click", e => {
+  if (e.target.id === "forgetStaged" && selectedId != null) post("/api/forget-staged", { ids: [selectedId] });
+});
 
 async function pollLog() {
   if (log.id == null || log.busy) return;
@@ -320,13 +362,20 @@ $("#stopBtn").addEventListener("click", () => post("/api/stop"));
 $("#abortBtn").addEventListener("click", () => {
   if (confirm("Abort all running switches now?\n\nAvoid this while a switch is writing firmware.")) post("/api/abort");
 });
-$("#retryBtn").addEventListener("click", () => post("/api/retry"));
-$("#resetBtn").addEventListener("click", () => post("/api/reset"));
+$("#retryBtn").addEventListener("click", () => post("/api/retry", { ids: selectionIds() }));
+$("#resetBtn").addEventListener("click", () => {
+  const ids = selectionIds();
+  const busy = state.switches.filter(s => (!ids || ticked.has(s.id)) && s.status !== "Pending").length;
+  if (!ids && busy && !confirm(`Reset all ${state.switches.length} switches? ${busy} have results that will be cleared.\n\n(Tick switches first to reset only those.)`)) return;
+  post("/api/reset", { ids });
+});
 
 async function startRun(credentials) {
+  const ids = selectionIds();
   try {
-    await api("POST", "/api/start", { credentials: credentials ?? [] });
-    toast("Run started");
+    const r = await api("POST", "/api/start", { credentials: credentials ?? [], ids });
+    const mode = settings?.doUpgrade ? MODE_TEXT[settings.upgradeMode] ?? "" : "";
+    toast(`Run started: ${r?.count ?? ""} switch${r?.count === 1 ? "" : "es"}${mode && mode !== "Full update" ? " (" + mode + ")" : ""}`);
   } catch (e) {
     if (e.status === 409 && e.data?.missing) askPasswords(e.data.missing, startRun);
     else toast(e.message, true);
@@ -337,7 +386,9 @@ let afterPasswords = startRun;
 function askPasswords(missing, then) {
   afterPasswords = then;
   const fields = $("#pwFields");
-  fields.innerHTML = missing.map(m => `
+  const auto = state.switches.some(s => s.autoDetect);
+  fields.innerHTML = (auto ? `<p class="help small">Switches listed as <b>auto</b> need the password of every type that can be detected.</p>` : "") +
+    missing.map(m => `
     <h4>${esc(m.name)}</h4>
     <div class="row"><label>Username</label><input type="text" data-type="${m.type}" data-f="username" value="${esc(m.username)}"></div>
     <div class="row"><label>Password</label><input type="password" data-type="${m.type}" data-f="password" autocomplete="off"></div>`).join("");
@@ -416,6 +467,10 @@ const GENERAL = [
 ];
 
 const PROFILE = [
+  { h: "Type" },
+  { k: "displayName", label: "Name", t: "text" },
+  { k: "key", label: "Key (used in the switch list)", t: "text", mono: true, hint: "Lower-case letters, digits, - and _. Also the {type} placeholder." },
+  { k: "aliases", label: "Other names accepted in the list", t: "text", mono: true, ph: "comma separated, e.g. aruba, 2930f" },
   { h: "Login and firmware" },
   { k: "username", label: "Username", t: "text" },
   { cred: true },
@@ -425,25 +480,32 @@ const PROFILE = [
   { k: "targetVersion", label: "Target version", t: "text", mono: true, ph: "optional, e.g. v7.4.3 or 3.3.0.16",
     hint: "Checked before the pre-update commands (skip) and after the reboot (verify)." },
   { k: "backupFileName", label: "Backup file name", t: "text", mono: true },
+  { h: "Recognising the switch" },
+  { k: "identifyCommand", label: "Identify command", t: "text", mono: true },
+  { k: "identifyPattern", label: "Identify regex", t: "text", mono: true,
+    hint: "Must match the identify output. Checks the listed type, and detects the type of 'auto' switches. The first (group) is shown as the model." },
+  { k: "hostnamePattern", label: "Hostname regex", t: "text", mono: true, hint: "Applied to the identify output; falls back to the CLI prompt." },
+  { k: "versionCommand", label: "Version command", t: "text", mono: true },
+  { k: "versionPattern", label: "Version regex", t: "text", mono: true, hint: "The first (group) is the version." },
   { h: "Pre-update commands" },
-  { k: "preUpdateCommands", label: "Run after the backup, before the firmware download. One per line; # lines are ignored.", t: "area", wide: true },
+  { k: "preUpdateCommands", label: "Run after the backup, before the firmware download (with staging: in the Activate run, right before the reboot). One per line; # lines are ignored.", t: "area", wide: true },
   { h: "Post-update commands" },
   { k: "postUpdateCommands", label: "Run after the switch is back on the new firmware (or after the pre-update commands when not upgrading).", t: "area", wide: true },
+  { h: "Staged deployment" },
+  { help: "Fill in both to let this type stage firmware: a Stage only run downloads and installs it without rebooting, an Activate staged run reboots into it later. Leave empty if the switch can't install an image without rebooting." },
+  { k: "stageCommands", label: "Stage commands", t: "area", hint: "Download and install the image, no reboot (e.g. CBS: boot system tftp://{tftp}/{firmware})." },
+  { k: "activateCommands", label: "Activate commands", t: "area", hint: "The last command must make the switch reboot (e.g. CBS: reload)." },
   { adv: true },
   { k: "sessionInitCommands", label: "Session init commands", t: "area" },
-  { k: "identifyCommand", label: "Identify command", t: "text", mono: true },
-  { k: "identifyPattern", label: "Identify regex", t: "text", mono: true },
-  { k: "hostnamePattern", label: "Hostname regex", t: "text", mono: true },
-  { k: "versionCommand", label: "Version command", t: "text", mono: true },
-  { k: "versionPattern", label: "Version regex", t: "text", mono: true },
   { k: "backupCommands", label: "Backup commands", t: "area" },
-  { k: "upgradeCommands", label: "Upgrade commands", t: "area", hint: "The last command must make the switch reboot." },
+  { k: "upgradeCommands", label: "Upgrade commands (full update)", t: "area", hint: "The last command must make the switch reboot." },
   { k: "errorPattern", label: "Error regex", t: "text", mono: true },
   { k: "confirmResponse", label: "Answer to (y/n) questions", t: "text", mono: true },
 ];
 
 function fieldHtml(f, prefix) {
   if (f.h) return `<h3>${esc(f.h)}</h3>`;
+  if (f.help) return `<p class="help">${esc(f.help)}</p>`;
   const id = prefix + f.k;
   const cls = f.mono ? "mono" : "";
   const hint = f.hint ? `<div class="hint">${esc(f.hint)}</div>` : "";
@@ -458,61 +520,252 @@ function fieldHtml(f, prefix) {
   return `<div class="row"><label for="${id}">${esc(f.label)}</label>${input}${hint}</div>`;
 }
 
-function buildForms() {
-  $("#generalForm").innerHTML = GENERAL.map(f => fieldHtml(f, "g-")).join("");
-  for (const key of ["fortiSwitch", "ciscoCbs"]) {
-    const type = key === "fortiSwitch" ? "FortiSwitch" : "CiscoCbs";
-    let html = `<div class="form">`, inAdv = false;
-    for (const f of PROFILE) {
-      if (f.cred) {
-        html += `<div class="row"><label>Password</label><div style="display:flex;gap:8px;align-items:center">
-          <input type="password" id="pw-${key}" autocomplete="off" placeholder="kept in memory only" style="flex:1">
-          <button type="button" data-setpw="${type}" data-key="${key}">Set</button></div>
-          <div class="hint"><span class="cred-state" id="cred-${key}"></span></div></div>`;
-        continue;
-      }
-      if (f.adv) {
-        html += `<details class="advanced"><summary>Advanced</summary><p class="help">Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}. (y/n) questions are answered automatically and paging prompts are skipped.</p>`;
-        inAdv = true;
-        continue;
-      }
-      html += fieldHtml(f, key + "-");
+// ---------------------------------------------------------------- switch types
+// draftTypes holds the types being edited (unsaved changes survive switching between types);
+// the form shows draftTypes[curType]. Save sends all of them with the other settings.
+let draftTypes = [];
+let curType = 0;
+let templates = [];
+
+function typeFormHtml() {
+  let html = `<div class="form">`, inAdv = false;
+  for (const f of PROFILE) {
+    if (f.cred) {
+      html += `<div class="row"><label>Password</label><div style="display:flex;gap:8px;align-items:center">
+        <input type="password" id="pw-type" autocomplete="off" placeholder="kept in memory only" style="flex:1">
+        <button type="button" id="setPwBtn">Set</button></div>
+        <div class="hint"><span class="cred-state" id="cred-type"></span></div></div>`;
+      continue;
     }
-    if (inAdv) html += `</details>`;
-    html += `<div class="toolbar" style="margin-top:18px"><button type="button" class="primary save-settings">Save settings</button>
-             <button type="button" data-defaults="${type}">Restore default commands and patterns</button></div></div>`;
-    $("#profile-" + key).innerHTML = html;
+    if (f.adv) {
+      html += `<details class="advanced"><summary>Advanced</summary><p class="help">Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}. (y/n) questions are answered automatically and paging prompts are skipped.</p>`;
+      inAdv = true;
+      continue;
+    }
+    html += fieldHtml(f, "t-");
   }
+  if (inAdv) html += `</details>`;
+  html += `<div class="toolbar" style="margin-top:18px"><button type="button" class="primary save-settings">Save settings</button>
+           <button type="button" id="defaultsBtn">Restore default commands and patterns</button>
+           <span class="sep"></span>
+           <button type="button" id="deleteTypeBtn" class="danger">Delete type…</button></div></div>`;
+  return html;
 }
 
-function fillForms() {
-  const fill = (root, obj) => $$("[data-k]", root).forEach(el => {
+function buildForms() {
+  $("#generalForm").innerHTML = GENERAL.map(f => fieldHtml(f, "g-")).join("");
+  $("#typeForm").innerHTML = typeFormHtml();
+}
+
+function fillFields(root, obj) {
+  $$("[data-k]", root).forEach(el => {
     const v = obj[el.dataset.k];
     if (el.type === "checkbox") el.checked = !!v;
     else el.value = v ?? "";
   });
-  fill($("#generalForm"), settings);
-  fill($("#profile-fortiSwitch"), settings.fortiSwitch);
-  fill($("#profile-ciscoCbs"), settings.ciscoCbs);
-  $("#subnetsInput").value = settings.maxConcurrentSubnets;
-  $$("[data-quick]").forEach(cb => (cb.checked = !!settings[cb.dataset.quick]));
-  if (document.activeElement !== $("#listText")) $("#listText").value = settings.switchListText;
 }
-
-function readForms() {
-  const read = (root, obj) => $$("[data-k]", root).forEach(el => {
+function readFields(root, obj) {
+  $$("[data-k]", root).forEach(el => {
     const k = el.dataset.k;
     obj[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   });
+}
+
+function fillForms() {
+  fillFields($("#generalForm"), settings);
+  draftTypes = structuredClone(settings.types);
+  curType = Math.min(curType, draftTypes.length - 1);
+  showType(curType, false);
+  $("#subnetsInput").value = settings.maxConcurrentSubnets;
+  $$("[data-quick]").forEach(el => el.type === "checkbox" ? (el.checked = !!settings[el.dataset.quick]) : (el.value = settings[el.dataset.quick]));
+  if (document.activeElement !== $("#listText")) $("#listText").value = settings.switchListText;
+  $("#typeKeys").textContent = settings.types.map(t => t.key).join(", ");
+  if (state) render();
+}
+
+function storeCurrentType() {
+  if (draftTypes[curType]) readFields($("#typeForm"), draftTypes[curType]);
+}
+
+function showType(i, store = true) {
+  if (store) storeCurrentType();
+  curType = Math.max(0, Math.min(i, draftTypes.length - 1));
+  const t = draftTypes[curType];
+  if (!t) return;
+  fillFields($("#typeForm"), t);
+  $("#defaultsBtn").hidden = !templates.some(x => x.key === t.key);
+  $("#exportType").href = "/api/types/export?key=" + encodeURIComponent(t.key);
+  $("#exportType").setAttribute("download", "");
+  $("#deleteTypeBtn").disabled = draftTypes.length < 2;
+  $("#testResult").innerHTML = "";
+  renderTypeNav();
+  renderCredentialState();
+}
+
+function renderTypeNav() {
+  const saved = settings?.types ?? [];
+  const html = draftTypes.map((t, i) => {
+    const live = state?.types.find(x => x.key === t.key);
+    const isNew = !saved.some(x => x.key === t.key);
+    const stage = (t.stageCommands || "").trim() && (t.activateCommands || "").trim();
+    return `<button type="button" class="type-item ${i === curType ? "active" : ""}" data-type-index="${i}">
+      <span class="type-name">${esc(t.displayName || t.key)}${isNew ? ' <span class="tag warn">unsaved</span>' : ""}</span>
+      <span class="type-meta"><span class="mono">${esc(t.key)}</span>
+        ${t.identifyCommand && t.identifyPattern ? '<span class="tag" title="Can be detected for auto switches">detect</span>' : '<span class="tag warn" title="No identify command/regex: not checked, not detectable">no identify</span>'}
+        ${stage ? '<span class="tag" title="Supports staged deployment">stage</span>' : ""}
+        ${live?.passwordSet ? '<span class="tag ok" title="Password set for this session">pw</span>' : ""}</span>
+    </button>`;
+  }).join("");
+  const list = $("#typeList");
+  if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
+}
+
+$("#typeList").addEventListener("click", e => {
+  const b = e.target.closest("[data-type-index]");
+  if (b) showType(Number(b.dataset.typeIndex));
+});
+
+function moveType(delta) {
+  storeCurrentType();
+  const j = curType + delta;
+  if (j < 0 || j >= draftTypes.length) return;
+  [draftTypes[curType], draftTypes[j]] = [draftTypes[j], draftTypes[curType]];
+  curType = j;
+  saveSettings(readForms(true), true);
+}
+$("#moveTypeUp").addEventListener("click", () => moveType(-1));
+$("#moveTypeDown").addEventListener("click", () => moveType(1));
+
+// ---- new type
+$("#newTypeBtn").addEventListener("click", () => {
+  storeCurrentType();
+  const opts = [`<option value="blank">Blank</option>`]
+    .concat(draftTypes.map((t, i) => `<option value="copy:${i}">Copy of ${esc(t.displayName || t.key)}</option>`))
+    .concat(templates.map((t, i) => `<option value="tpl:${i}">Built-in ${esc(t.displayName)} defaults</option>`));
+  $("#ntFrom").innerHTML = opts.join("");
+  $("#ntName").value = ""; $("#ntKey").value = ""; delete $("#ntKey").dataset.touched;
+  $("#newTypeDialog").showModal();
+  $("#ntName").focus();
+});
+$("#ntName").addEventListener("input", () => {
+  if (!$("#ntKey").dataset.touched)
+    $("#ntKey").value = $("#ntName").value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+});
+$("#ntKey").addEventListener("input", () => ($("#ntKey").dataset.touched = "1"));
+$("#ntCancel").addEventListener("click", () => $("#newTypeDialog").close());
+$("#newTypeForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const key = $("#ntKey").value.trim().toLowerCase();
+  if (draftTypes.some(t => t.key === key)) { toast(`The key '${key}' is already used`, true); return; }
+  const from = $("#ntFrom").value;
+  let t;
+  if (from.startsWith("copy:")) t = structuredClone(draftTypes[Number(from.slice(5))]);
+  else if (from.startsWith("tpl:")) t = structuredClone(templates[Number(from.slice(4))]);
+  else t = structuredClone(templates[0]);
+  if (from === "blank") {
+    for (const k of Object.keys(t)) if (typeof t[k] === "string") t[k] = "";
+    t.username = "admin"; t.port = 22; t.confirmResponse = "y";
+    t.backupFileName = "{hostname}_{date}_{time}.cfg";
+    t.hostnamePattern = String.raw`(?im)^\s*(?:Hostname|System Name)\s*:\s*(\S+)`;
+    t.errorPattern = String.raw`(?i)(\bfail(ed|ure)?\b|\berror\b|invalid|unrecognized|unknown command)`;
+  }
+  t.key = key;
+  t.displayName = $("#ntName").value.trim();
+  t.aliases = "";
+  draftTypes.push(t);
+  $("#newTypeDialog").close();
+  saveSettings(readForms(true), true).then(ok => {
+    if (!ok) return;
+    showType(settings.types.findIndex(x => x.key === key), false);
+    toast(`Created ${t.displayName}. Set its commands, then use Test on a switch.`);
+  });
+});
+
+// ---- import / export (export is a plain download link)
+$("#importTypes").addEventListener("change", async e => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  for (const f of files) await importTypes(f.name, await f.text());
+});
+
+async function importTypes(fileName, text, replace = false) {
+  try {
+    const r = await api("POST", "/api/types/import" + (replace ? "?replace=true" : ""), text);
+    settings = r.settings;
+    fillForms();
+    const parts = [];
+    if (r.added.length) parts.push("added " + r.added.join(", "));
+    if (r.replaced.length) parts.push("replaced " + r.replaced.join(", "));
+    toast(`${fileName}: ${parts.join("; ")}` + (r.notes.length ? ". " + r.notes.join(". ") : ""));
+    const last = r.added.at(-1) ?? r.replaced.at(-1);
+    const i = settings.types.findIndex(t => (t.displayName || t.key) === last);
+    if (i >= 0) showType(i, false);
+  } catch (err) {
+    if (err.status === 409 && err.data?.conflicts && !replace) {
+      if (confirm(`${fileName}: these switch types already exist and will be overwritten (passwords are kept):\n\n` +
+                  err.data.conflicts.join("\n") + "\n\nReplace them?"))
+        return importTypes(fileName, text, true);
+    } else toast(`${fileName}: ${err.message}`, true);
+  }
+}
+
+// ---- delete
+document.addEventListener("click", e => {
+  if (e.target.id !== "deleteTypeBtn") return;
+  const t = draftTypes[curType];
+  const used = state.switches.filter(s => s.type === t.key && !s.autoDetect).length;
+  if (!confirm(`Delete the switch type ${t.displayName || t.key}?` +
+               (used ? `\n\n${used} switch${used > 1 ? "es" : ""} in the list use it and will show as errors until you change the list.` : ""))) return;
+  storeCurrentType();
+  draftTypes.splice(curType, 1);
+  curType = Math.max(0, curType - 1);
+  saveSettings(readForms(true)).then(ok => ok && toast("Type deleted"));
+});
+
+// ---- test on a switch
+$("#testBtn").addEventListener("click", async () => {
+  storeCurrentType();
+  const host = $("#testHost").value.trim();
+  if (!host) { toast("Enter the switch address", true); return; }
+  const btn = $("#testBtn");
+  btn.disabled = true; btn.textContent = "Testing…";
+  $("#testResult").innerHTML = `<p class="help">Connecting to ${esc(host)}…</p>`;
+  try {
+    const r = await api("POST", "/api/types/test", { profile: draftTypes[curType], host, password: $("#testPassword").value });
+    $("#testResult").innerHTML = testResultHtml(r);
+  } catch (e) {
+    $("#testResult").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Test";
+  }
+});
+
+function testResultHtml(r) {
+  const rows = r.checks.map(c => `<tr>
+      <td>${c.matched ? '<span class="ok-text">✓</span>' : '<span class="error">✗</span>'} ${esc(c.label)}</td>
+      <td class="mono small">${esc(c.command)}</td>
+      <td class="mono small">${c.matched ? esc(c.value) : ""}${c.error ? `<span class="${c.matched ? "help" : "error"}">${c.matched ? " " : ""}${esc(c.error)}</span>` : ""}</td>
+    </tr>`).join("");
+  const identifyOk = r.checks[0]?.matched;
+  return `
+    <p>${r.loggedIn ? `<span class="ok-text">✓</span> Logged in${r.prompt ? `, prompt <span class="mono">${esc(r.prompt)}</span>` : ""}` : '<span class="error">✗ Login failed</span>'}
+       ${r.error ? `<span class="error">${esc(r.error)}</span>` : ""}</p>
+    ${rows ? `<table class="grid compact"><thead><tr><th>Check</th><th>Command</th><th>Found</th></tr></thead><tbody>${rows}</tbody></table>` : ""}
+    ${r.otherTypesMatching.length ? `<p class="${identifyOk ? "warn-text" : "help"}">Other types whose identify regex also matches this switch: ${esc(r.otherTypesMatching.join(", "))}.
+       ${identifyOk ? "For auto switches the type higher in the list wins; make the regexes more specific if that is wrong." : ""}</p>` : ""}
+    <details><summary class="help">SSH transcript</summary><pre class="log test-log">${esc(r.transcript)}</pre></details>`;
+}
+
+function readForms(typesAlreadyStored = false) {
+  if (!typesAlreadyStored) storeCurrentType();
   const s = structuredClone(settings);
-  read($("#generalForm"), s);
-  read($("#profile-fortiSwitch"), s.fortiSwitch);
-  read($("#profile-ciscoCbs"), s.ciscoCbs);
+  readFields($("#generalForm"), s);
+  s.types = structuredClone(draftTypes);
   return s;
 }
 
 async function loadSettings() {
-  settings = await api("GET", "/api/settings");
+  [settings, templates] = await Promise.all([api("GET", "/api/settings"), api("GET", "/api/types/templates")]);
   fillForms();
 }
 
@@ -521,25 +774,26 @@ async function saveSettings(s, quiet = false) {
     settings = await api("PUT", "/api/settings", s);
     fillForms();
     if (!quiet) toast("Settings saved");
+    return true;
   } catch (e) {
     toast(e.message, true);
-    fillForms();
+    return false;
   }
 }
 
 document.addEventListener("click", async e => {
   if (e.target.closest(".save-settings")) saveSettings(readForms());
-  const d = e.target.closest("[data-defaults]");
-  if (d) {
-    try { settings = await api("POST", `/api/profiles/${d.dataset.defaults}/defaults`); fillForms(); toast("Defaults restored"); }
+  if (e.target.id === "defaultsBtn") {
+    const t = draftTypes[curType];
+    try { settings = await api("POST", `/api/types/${encodeURIComponent(t.key)}/defaults`); fillForms(); toast("Defaults restored"); }
     catch (err) { toast(err.message, true); }
   }
-  const p = e.target.closest("[data-setpw]");
-  if (p) {
-    const input = $("#pw-" + p.dataset.key);
+  if (e.target.id === "setPwBtn") {
+    const input = $("#pw-type");
+    const t = draftTypes[curType];
     if (!input.value) { toast("Enter a password first", true); return; }
-    const username = $(`#${p.dataset.key}-username`).value;
-    await post("/api/credentials", [{ type: p.dataset.setpw, username, password: input.value }]);
+    if (!settings.types.some(x => x.key === t.key)) { toast("Save the type first", true); return; }
+    await post("/api/credentials", [{ type: t.key, username: $("#t-username").value, password: input.value }]);
     input.value = "";
     toast("Password set for this session");
   }
@@ -547,16 +801,16 @@ document.addEventListener("click", async e => {
 
 // Quick toolbar settings on the Run tab save immediately.
 $("#subnetsInput").addEventListener("change", e => saveSettings({ ...settings, maxConcurrentSubnets: Number(e.target.value) }, true));
-$$("[data-quick]").forEach(cb => cb.addEventListener("change", () => saveSettings({ ...settings, [cb.dataset.quick]: cb.checked }, true)));
+$$("[data-quick]").forEach(el => el.addEventListener("change", () =>
+  saveSettings({ ...settings, [el.dataset.quick]: el.type === "checkbox" ? el.checked : el.value }, true)));
 
 function renderCredentialState() {
-  for (const key of ["fortiSwitch", "ciscoCbs"]) {
-    const el = $("#cred-" + key);
-    if (!el) continue;
-    const set = state.passwordsSet[key];
-    el.textContent = set ? "Password set for this session" : "No password yet; you'll be asked when you press Start";
-    el.className = "cred-state " + (set ? "ok" : "missing");
-  }
+  const el = $("#cred-type");
+  const t = draftTypes[curType];
+  if (!el || !t || !state) return;
+  const set = state.types.find(x => x.key === t.key)?.passwordSet;
+  el.textContent = set ? "Password set for this session" : "No password yet; you'll be asked when you press Start";
+  el.className = "cred-state " + (set ? "ok" : "missing");
 }
 
 async function loadFirmwareList() {

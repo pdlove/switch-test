@@ -10,8 +10,11 @@ public sealed class SwitchEntry
 {
     public required int Id { get; init; }
     public required string Host { get; init; }
-    public required int Port { get; init; }
-    public required SwitchType Type { get; init; }
+    /// <summary>True when the list gave a port; otherwise the type's SSH port is used.</summary>
+    public bool PortFromList { get; init; }
+    /// <summary>Type key from the list, or "" for "auto" (detected on connection).</summary>
+    public required string ListedType { get; init; }
+    public bool AutoDetect => ListedType.Length == 0;
     public required string Subnet { get; init; }
     /// <summary>Per-switch firmware file, overrides the type default when set.</summary>
     public string? Firmware { get; init; }
@@ -19,6 +22,9 @@ public sealed class SwitchEntry
     public bool NameFromList { get; init; }
 
     public string HostText => Port == 22 ? Host : $"{Host}:{Port}";
+
+    /// <summary>Identifies the switch across list edits and restarts (used for the staged-firmware record).</summary>
+    public string HostKey => $"{Host}:{Port}".ToLowerInvariant();
 
     private T Set<T>(ref T field, T value)
     {
@@ -29,6 +35,9 @@ public sealed class SwitchEntry
 
     private string _name = "", _hostname = "", _message = "", _versionBefore = "", _versionAfter = "", _model = "";
     private string _sshUser = "", _sshServerVersion = "", _sshHostKey = "", _backupFile = "", _firmwareUsed = "";
+    private string _type = "", _stagedFirmware = "";
+    private int _port;
+    private DateTime? _stagedAt;
     private SwitchStatus _status = SwitchStatus.Pending;
     private Stage _stage = Stage.None;
     private bool _sshConnected;
@@ -38,6 +47,12 @@ public sealed class SwitchEntry
     private DateTime? _startedAt, _finishedAt;
 
     public string Name { get => _name; set => Set(ref _name, value); }
+    /// <summary>Type key in use: the listed type, or the detected one for "auto" entries ("" until detected).</summary>
+    public string Type { get => _type; set => Set(ref _type, value); }
+    public required int Port { get => _port; set => Set(ref _port, value); }
+    /// <summary>Firmware file installed by a "stage only" run and not yet activated (kept across resets and restarts).</summary>
+    public string StagedFirmware { get => _stagedFirmware; set => Set(ref _stagedFirmware, value); }
+    public DateTime? StagedAt { get => _stagedAt; set => Set(ref _stagedAt, value); }
     /// <summary>Hostname reported by the switch, read on first connection (kept across resets).</summary>
     public string Hostname { get => _hostname; set => Set(ref _hostname, value); }
     public SwitchStatus Status { get => _status; set => Set(ref _status, value); }

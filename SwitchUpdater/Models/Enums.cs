@@ -1,9 +1,14 @@
 namespace SwitchUpdater.Models;
 
-public enum SwitchType
+/// <summary>How the firmware step runs (only matters when "Upgrade" is on).</summary>
+public enum UpgradeMode
 {
-    FortiSwitch,
-    CiscoCbs,
+    /// <summary>Download, install and reboot in one go.</summary>
+    Full,
+    /// <summary>Download and install without rebooting (types with stage commands); other types are left alone.</summary>
+    StageOnly,
+    /// <summary>Reboot into the staged image; switches with nothing staged get a full update.</summary>
+    ActivateStaged,
 }
 
 /// <summary>Overall result/state of a switch (drives the colour in the UI).</summary>
@@ -55,6 +60,4 @@ public static class EnumText
         Stage.Done => "Done",
         _ => s.ToString(),
     };
-
-    public static string Text(this SwitchType t) => t == SwitchType.FortiSwitch ? "FortiSwitch" : "Cisco CBS";
 }
