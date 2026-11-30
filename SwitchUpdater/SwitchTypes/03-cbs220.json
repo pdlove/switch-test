@@ -1,0 +1,59 @@
+// Built-in switch type, compiled into SwitchUpdater as an embedded resource.
+// It is imported into a new settings database (and added once to existing ones), and used by
+// "Restore default commands and patterns". Same format as the Switch types tab's Export/Import (see README).
+// The number in the file name sets the order.
+{
+  "key": "cbs220",
+  "displayName": "Cisco CBS220",
+  "aliases": [
+    "ciscocbs220"
+  ],
+  "username": "cisco",
+  "port": 22,
+  "firmwareFile": "",
+  "targetVersion": "",
+  "backupFileName": "{hostname}_{date}_{time}.cfg",
+  // Commands from the CBS220 CLI reference; check them on one switch (Test on a switch, then a single update) first.
+  "sessionInitCommands": [
+    "terminal length 0"
+  ],
+  "identifyCommand": "show version",
+  "identifyPattern": "(?m)^\\s*Model Number\\s*:\\s*(CBS220[\\w-]*)",
+  "hostnamePattern": "(?m)^\\s*(\\S+) uptime is",
+  "versionCommand": "show version",
+  "versionPattern": "Software, Version\\s+([\\d.]+)",
+  // The image slot that isn't running (show bootvar: "Not active"); the new firmware is copied there.
+  "switchVariables": [
+    "inactiveimage: show bootvar => (?m)^\\s*\\d+\\s+(image-\\d)\\b.*\\bNot active"
+  ],
+  "backupCommands": [
+    "copy running-config tftp://{tftp}/{backupfile}"
+  ],
+  "preUpdateCommands": [],
+  // Copy into the inactive slot, select it for the next boot, reboot.
+  "upgradeCommands": [
+    "copy tftp://{tftp}/{firmware} flash://{inactiveimage}",
+    "configure terminal",
+    "boot system {inactiveimage}",
+    "end",
+    "reload"
+  ],
+  "postUpdateCommands": [],
+  "stageCommands": [
+    "copy tftp://{tftp}/{firmware} flash://{inactiveimage}",
+    "configure terminal",
+    "boot system {inactiveimage}",
+    "end"
+  ],
+  "activateCommands": [
+    "reload"
+  ],
+  "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror\\b|unrecognized|incomplete command|invalid)",
+  "confirmResponse": "y",
+  // After the copy the switch offers to reboot: say no (the reload happens separately, or later when staging).
+  // "reload" asks "Proceed with reload? [confirm]".
+  "promptAnswers": [
+    "reboot now\\? *\\(y/n\\) => n{enter}",
+    "\\[confirm\\] => y{enter}"
+  ]
+}

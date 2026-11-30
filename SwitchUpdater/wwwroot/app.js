@@ -408,6 +408,7 @@ $("#pwForm").addEventListener("submit", e => {
   });
   const list = Object.values(creds);
   if (list.some(c => !c.password)) { $("#pwError").hidden = false; return; }
+  for (const c of list) c.remember = $("#pwRemember").checked;
   $("#pwDialog").close();
   afterPasswords(list);
 });
@@ -487,6 +488,8 @@ const PROFILE = [
   { k: "hostnamePattern", label: "Hostname regex", t: "text", mono: true, hint: "Applied to the identify output; falls back to the CLI prompt." },
   { k: "versionCommand", label: "Version command", t: "text", mono: true },
   { k: "versionPattern", label: "Version regex", t: "text", mono: true, hint: "The first (group) is the version." },
+  { k: "switchVariables", label: "Placeholders read from the switch", t: "area",
+    hint: "One per line: name: command => regex. The first (group) becomes {name} in commands, e.g. inactiveimage: show bootvar => (image-\\d)\\s.*Not active. A command that needs one that couldn't be read fails instead of running." },
   { h: "Pre-update commands" },
   { k: "preUpdateCommands", label: "Run after the backup, before the firmware download (with staging: in the Activate run, right before the reboot). One per line; # lines are ignored.", t: "area", wide: true },
   { h: "Post-update commands" },
@@ -501,6 +504,8 @@ const PROFILE = [
   { k: "upgradeCommands", label: "Upgrade commands (full update)", t: "area", hint: "The last command must make the switch reboot." },
   { k: "errorPattern", label: "Error regex", t: "text", mono: true },
   { k: "confirmResponse", label: "Answer to (y/n) questions", t: "text", mono: true },
+  { k: "promptAnswers", label: "Answers to specific prompts", t: "area",
+    hint: "One per line: regex => answer, checked before the (y/n) answer above. {enter} sends Enter. E.g. reboot now\\? *\\(y/n\\) => n{enter}" },
 ];
 
 function fieldHtml(f, prefix) {
@@ -532,13 +537,15 @@ function typeFormHtml() {
   for (const f of PROFILE) {
     if (f.cred) {
       html += `<div class="row"><label>Password</label><div style="display:flex;gap:8px;align-items:center">
-        <input type="password" id="pw-type" autocomplete="off" placeholder="kept in memory only" style="flex:1">
-        <button type="button" id="setPwBtn">Set</button></div>
+        <input type="password" id="pw-type" autocomplete="off" placeholder="new password" style="flex:1">
+        <label class="inline" title="Save it encrypted on this server, so it survives restarts"><input type="checkbox" id="pw-remember"> Remember</label>
+        <button type="button" id="setPwBtn">Set</button>
+        <button type="button" id="forgetPwBtn" title="Clear the password from memory and from the saved passwords">Forget</button></div>
         <div class="hint"><span class="cred-state" id="cred-type"></span></div></div>`;
       continue;
     }
     if (f.adv) {
-      html += `<details class="advanced"><summary>Advanced</summary><p class="help">Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}. (y/n) questions are answered automatically and paging prompts are skipped.</p>`;
+      html += `<details class="advanced"><summary>Advanced</summary><p class="help">Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}, plus the type's placeholders read from the switch. (y/n) questions are answered automatically and paging prompts are skipped.</p>`;
       inAdv = true;
       continue;
     }
@@ -598,6 +605,7 @@ function showType(i, store = true) {
   $("#exportType").setAttribute("download", "");
   $("#deleteTypeBtn").disabled = draftTypes.length < 2;
   $("#testResult").innerHTML = "";
+  $("#cred-type").dataset.saved = ""; // re-sync the Remember box for this type
   renderTypeNav();
   renderCredentialState();
 }
@@ -613,7 +621,8 @@ function renderTypeNav() {
       <span class="type-meta"><span class="mono">${esc(t.key)}</span>
         ${t.identifyCommand && t.identifyPattern ? '<span class="tag" title="Can be detected for auto switches">detect</span>' : '<span class="tag warn" title="No identify command/regex: not checked, not detectable">no identify</span>'}
         ${stage ? '<span class="tag" title="Supports staged deployment">stage</span>' : ""}
-        ${live?.passwordSet ? '<span class="tag ok" title="Password set for this session">pw</span>' : ""}</span>
+        ${live?.passwordSaved ? '<span class="tag ok" title="Password saved on this server">pw saved</span>'
+          : live?.passwordSet ? '<span class="tag ok" title="Password set for this session">pw</span>' : ""}</span>
     </button>`;
   }).join("");
   const list = $("#typeList");
@@ -793,9 +802,18 @@ document.addEventListener("click", async e => {
     const t = draftTypes[curType];
     if (!input.value) { toast("Enter a password first", true); return; }
     if (!settings.types.some(x => x.key === t.key)) { toast("Save the type first", true); return; }
-    await post("/api/credentials", [{ type: t.key, username: $("#t-username").value, password: input.value }]);
+    const remember = $("#pw-remember").checked;
+    await post("/api/credentials", [{ type: t.key, username: $("#t-username").value, password: input.value, remember }]);
     input.value = "";
-    toast("Password set for this session");
+    toast(remember ? "Password saved (encrypted)" : "Password set for this session");
+  }
+  if (e.target.id === "forgetPwBtn") {
+    const t = draftTypes[curType];
+    const live = state?.types.find(x => x.key === t.key);
+    if (!live?.passwordSet && !live?.passwordSaved) { toast("No password to forget"); return; }
+    if (!confirm(`Forget the ${t.displayName || t.key} password${live.passwordSaved ? ", including the saved copy" : ""}?`)) return;
+    await post("/api/credentials/forget", { type: t.key });
+    toast("Password forgotten");
   }
 });
 
@@ -808,9 +826,13 @@ function renderCredentialState() {
   const el = $("#cred-type");
   const t = draftTypes[curType];
   if (!el || !t || !state) return;
-  const set = state.types.find(x => x.key === t.key)?.passwordSet;
-  el.textContent = set ? "Password set for this session" : "No password yet; you'll be asked when you press Start";
-  el.className = "cred-state " + (set ? "ok" : "missing");
+  const live = state.types.find(x => x.key === t.key);
+  el.textContent = live?.passwordSaved ? "Password saved on this server (encrypted); used after restarts"
+    : live?.passwordSet ? "Password set for this session only"
+    : "No password yet; you'll be asked when you press Start";
+  el.className = "cred-state " + (live?.passwordSet ? "ok" : "missing");
+  const saved = String(!!live?.passwordSaved);
+  if (el.dataset.saved !== saved) { el.dataset.saved = saved; $("#pw-remember").checked = saved === "true"; }
 }
 
 async function loadFirmwareList() {

@@ -43,6 +43,7 @@ public sealed partial class SshSession : IDisposable
 
     private readonly SwitchEntry _entry;
     private TypeProfile _profile;
+    private List<TypeProfile.PromptAnswer> _answers = [];
     private readonly string _host;
     private readonly int _port;
     private SshClient? _client;
@@ -66,12 +67,18 @@ public sealed partial class SshSession : IDisposable
         _connectTimeout = connectTimeout;
         _entry = entry;
         _profile = profile;
+        UseProfile(profile);
         _host = entry.Host;
         _port = entry.Port;
     }
 
     /// <summary>Switches to another type's settings (e.g. its (y/n) answer) once a detected type is known.</summary>
-    public void UseProfile(TypeProfile profile) => _profile = profile;
+    public void UseProfile(TypeProfile profile)
+    {
+        _profile = profile;
+        try { _answers = profile.ParsePromptAnswers(); }
+        catch (FormatException ex) { _entry.Info($"Ignoring prompt answers: {ex.Message}"); _answers = []; }
+    }
 
     /// <summary>Hostname taken from the CLI prompt at login (may be truncated by some switches).</summary>
     public string PromptHostname { get; private set; } = "";
@@ -346,6 +353,14 @@ public sealed partial class SshSession : IDisposable
                     Write(" ");
                     scanFrom = len;
                     lock (_lock) _lastDataUtc = DateTime.UtcNow;
+                    continue;
+                }
+                // Type-specific answers first: e.g. "reboot now? (y/n)" must be answered "n" while staging.
+                if (idle && _answers.FirstOrDefault(a => a.Prompt.IsMatch(line)) is { } custom)
+                {
+                    _entry.Info($"Answering '{custom.Answer.Replace("\r", "{enter}")}' to '{line.Trim()}'");
+                    Write(custom.Answer);
+                    scanFrom = len;
                     continue;
                 }
                 if (idle && YesNoRegex().IsMatch(line))

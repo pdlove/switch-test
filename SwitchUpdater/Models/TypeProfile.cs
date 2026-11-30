@@ -72,6 +72,70 @@ public sealed partial class TypeProfile
     /// <summary>Sent (without Enter) when the switch asks a (y/n) question.</summary>
     public string ConfirmResponse { get; set; } = "y";
 
+    /// <summary>
+    /// Answers to specific prompts, one per line: <c>regex =&gt; answer</c>. Checked before the generic (y/n) answer.
+    /// The regex is matched against the last line of output; <c>{enter}</c> in the answer sends Enter.
+    /// E.g. <c>reboot now\? *\(y/n\) =&gt; n{enter}</c> or <c>\[confirm\] =&gt; y{enter}</c>.
+    /// </summary>
+    public string PromptAnswers { get; set; } = "";
+
+    /// <summary>
+    /// Placeholders read from the switch after it is identified, one per line: <c>name: command =&gt; regex</c>.
+    /// The regex's first group becomes {name} in commands, e.g.
+    /// <c>inactiveimage: show bootvar =&gt; (?m)^\s*\d+\s+(image-\d)\b.*Not active</c>.
+    /// </summary>
+    public string SwitchVariables { get; set; } = "";
+
+    /// <summary>Placeholders that are always set; switch variables can't use these names.</summary>
+    public static readonly string[] ReservedVariables = ["tftp", "firmware", "backupfile", "name", "hostname", "host", "date", "time", "type"];
+
+    public sealed record PromptAnswer(Regex Prompt, string Answer);
+    public sealed record SwitchVariable(string Name, string Command, string Pattern);
+
+    /// <summary>Parses <see cref="PromptAnswers"/>. Throws <see cref="FormatException"/> naming the bad line.</summary>
+    public List<PromptAnswer> ParsePromptAnswers()
+    {
+        var list = new List<PromptAnswer>();
+        foreach (var (line, n) in Lines(PromptAnswers))
+        {
+            int i = line.LastIndexOf("=>", StringComparison.Ordinal);
+            if (i <= 0) throw new FormatException($"{Name}: prompt answer line {n} should be 'regex => answer'");
+            var rx = line[..i].Trim();
+            try { list.Add(new PromptAnswer(new Regex(rx, RegexOptions.IgnoreCase), line[(i + 2)..].Trim().Replace("{enter}", "\r", StringComparison.OrdinalIgnoreCase))); }
+            catch (ArgumentException ex) { throw new FormatException($"{Name}: prompt answer line {n}: invalid regex '{rx}': {ex.Message}"); }
+        }
+        return list;
+    }
+
+    /// <summary>Parses <see cref="SwitchVariables"/>. Throws <see cref="FormatException"/> naming the bad line.</summary>
+    public List<SwitchVariable> ParseSwitchVariables()
+    {
+        var list = new List<SwitchVariable>();
+        foreach (var (line, n) in Lines(SwitchVariables))
+        {
+            int colon = line.IndexOf(':');
+            int arrow = line.IndexOf("=>", StringComparison.Ordinal);
+            if (colon <= 0 || arrow < colon) throw new FormatException($"{Name}: switch placeholder line {n} should be 'name: command => regex'");
+            var name = line[..colon].Trim().ToLowerInvariant();
+            var cmd = line[(colon + 1)..arrow].Trim();
+            var rx = line[(arrow + 2)..].Trim();
+            if (!VariableNameRegex().IsMatch(name)) throw new FormatException($"{Name}: switch placeholder name '{name}' must be letters, digits and _");
+            if (ReservedVariables.Contains(name)) throw new FormatException($"{Name}: '{{{name}}}' is a built-in placeholder");
+            if (cmd.Length == 0 || rx.Length == 0) throw new FormatException($"{Name}: switch placeholder '{name}' needs a command and a regex");
+            try { _ = new Regex(rx); }
+            catch (ArgumentException ex) { throw new FormatException($"{Name}: switch placeholder '{name}': invalid regex '{rx}': {ex.Message}"); }
+            if (list.Any(v => v.Name == name)) throw new FormatException($"{Name}: switch placeholder '{name}' is defined twice");
+            list.Add(new SwitchVariable(name, cmd, rx));
+        }
+        return list;
+    }
+
+    private static IEnumerable<(string Line, int Number)> Lines(string text) =>
+        text.Replace("\r", "").Split('\n').Select((l, i) => (l.Trim(), i + 1)).Where(x => x.Item1.Length > 0 && !x.Item1.StartsWith('#'));
+
+    [GeneratedRegex(@"^[a-z][a-z0-9_]{0,31}$")]
+    private static partial Regex VariableNameRegex();
+
     /// <summary>True when the type has both stage and activate commands.</summary>
     [JsonIgnore]
     public bool CanStage => HasCommands(StageCommands) && HasCommands(ActivateCommands);

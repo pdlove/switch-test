@@ -6,7 +6,7 @@ namespace SwitchUpdater.Services;
 /// <summary>
 /// "Test on a switch" for the Switch types tab: logs in with a (possibly unsaved) type and shows what its
 /// identify, hostname and version commands and regexes find, and which other types would also match.
-/// Read-only: only the session init, identify and version commands are sent.
+/// Read-only: only the session init, identify, version and switch-placeholder commands are sent.
 /// </summary>
 public static class TypeTester
 {
@@ -60,6 +60,15 @@ public static class TypeTester
             if (p.VersionCommand.Trim().Length > 0)
                 checks.Add(Match("Version", p.VersionCommand, p.VersionPattern, await Output(p.VersionCommand)));
             else checks.Add(new Check("Version", "", p.VersionPattern, false, "", "No version command"));
+
+            List<TypeProfile.SwitchVariable> variables;
+            try { variables = p.ParseSwitchVariables(); }
+            catch (FormatException ex) { checks.Add(new Check("Switch placeholders", "", "", false, "", ex.Message)); variables = []; }
+            foreach (var v in variables)
+            {
+                var cmd = SwitchWorker.Expand(v.Command, vars);
+                checks.Add(Match($"{{{v.Name}}}", cmd, v.Pattern, await Output(cmd)));
+            }
 
             foreach (var other in settings.Types.Where(t => t.Key != p.Key && t.CanIdentify))
             {

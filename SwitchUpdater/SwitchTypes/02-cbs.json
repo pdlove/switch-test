@@ -1,9 +1,10 @@
 // Built-in switch type, compiled into SwitchUpdater as an embedded resource.
-// It is imported into a new settings database, and used by "Restore default commands and patterns".
-// Same format as the Switch types tab's Export/Import (see README). The number in the file name sets the order.
+// It is imported into a new settings database (and added once to existing ones), and used by
+// "Restore default commands and patterns". Same format as the Switch types tab's Export/Import (see README).
+// The number in the file name sets the order.
 {
   "key": "cbs",
-  "displayName": "Cisco CBS",
+  "displayName": "Cisco CBS250/350",
   "aliases": [
     "cisco",
     "ciscocbs",
@@ -19,10 +20,12 @@
     "terminal datadump"
   ],
   "identifyCommand": "show system",
-  "identifyPattern": "\\b(CBS\\d+[\\w-]*)",
+  // CBS250/350 only: the CBS220 has a different CLI and its own type (03-cbs220.json).
+  "identifyPattern": "\\b(CBS(?:250|350)[\\w-]*)",
   "hostnamePattern": "(?im)^\\s*(?:Hostname|System Name)\\s*:\\s*(\\S+)",
   "versionCommand": "show version",
   "versionPattern": "Version:\\s*([\\d.]+)",
+  "switchVariables": [],
   "backupCommands": [
     "copy running-config tftp://{tftp}/{backupfile}"
   ],
@@ -40,5 +43,6 @@
     "reload"
   ],
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror:|unrecognized|incomplete command|invalid)",
-  "confirmResponse": "Y"
+  "confirmResponse": "Y",
+  "promptAnswers": []
 }

@@ -18,6 +18,8 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = ar
 builder.Services.AddSingleton<TftpServer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TftpServer>());
 builder.Services.AddSingleton<AppState>();
+builder.Services.AddSingleton<PasswordVault>();
+PasswordVault.AddKeyStorage(builder.Services); // persistent encryption keys: saved switch passwords and login cookies
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 Security.AddUiAuthentication(builder);

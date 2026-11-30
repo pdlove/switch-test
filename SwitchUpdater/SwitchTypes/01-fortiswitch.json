@@ -1,6 +1,7 @@
 // Built-in switch type, compiled into SwitchUpdater as an embedded resource.
-// It is imported into a new settings database, and used by "Restore default commands and patterns".
-// Same format as the Switch types tab's Export/Import (see README). The number in the file name sets the order.
+// It is imported into a new settings database (and added once to existing ones), and used by
+// "Restore default commands and patterns". Same format as the Switch types tab's Export/Import (see README).
+// The number in the file name sets the order.
 {
   "key": "fortiswitch",
   "displayName": "FortiSwitch",
@@ -20,6 +21,7 @@
   "hostnamePattern": "(?im)^\\s*(?:Hostname|System Name)\\s*:\\s*(\\S+)",
   "versionCommand": "get system status",
   "versionPattern": "Version:.*?\\b(v\\d+\\.\\d+\\.\\d+[^\\s,]*(?:,build\\d+)?)",
+  "switchVariables": [],
   "backupCommands": [
     "execute backup config tftp {backupfile} {tftp}"
   ],
@@ -28,9 +30,16 @@
     "execute restore image tftp {firmware} {tftp}"
   ],
   "postUpdateCommands": [],
-  // "execute restore image" downloads and reboots in one step, so staging isn't set up.
-  "stageCommands": [],
-  "activateCommands": [],
+  // FortiSwitchOS 7.4 / 8.0: "execute stage image" loads the image without restarting; "execute reboot" then boots it.
+  // FortiSwitchOS 7.0 has no "execute stage": use "execute restore secondary-image tftp {firmware} {tftp}" to stage and
+  // "execute set-next-reboot secondary" + "execute reboot" to activate (needs "set image-rotation disable" under config system global).
+  "stageCommands": [
+    "execute stage image tftp {firmware} {tftp}"
+  ],
+  "activateCommands": [
+    "execute reboot"
+  ],
   "errorPattern": "(?i)(command fail|\\bfail(ed|ure)?\\b|unknown action|parse error|\\berror:|invalid)",
-  "confirmResponse": "y"
+  "confirmResponse": "y",
+  "promptAnswers": []
 }

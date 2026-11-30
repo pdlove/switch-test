@@ -1,7 +1,7 @@
 # SwitchUpdater
 
 Web-based tool that upgrades switches over SSH, using its own built-in TFTP server, and backs up their configuration.
-FortiSwitch and Cisco CBS (250/350) are built in; other models can be added as switch types without code changes. It runs on Windows, Linux and macOS (.NET 10).
+FortiSwitch, Cisco CBS250/350 and Cisco CBS220 are built in; other models can be added as switch types without code changes. It runs on Windows, Linux and macOS (.NET 10).
 
 Run it on the machine that serves TFTP today, then open `http://<server>:5280`.
 
@@ -103,11 +103,17 @@ firmware mode next to **Upgrade** on the Run tab:
 
 What is staged is remembered per switch address in `settings.db`, so it survives restarts and list edits. The Run table shows
 `staged: <file>` in the After column; the switch details have a **Forget** link for when an image was activated or removed by hand.
-Note that on a CBS, `boot system` makes the new image active at the *next* reboot, whatever causes it.
+Once staged, the new image becomes active at the *next* reboot, whatever causes it.
 
-Cisco CBS stages out of the box (`boot system tftp://…` / `reload`). FortiSwitch has no stage commands by default because
-`execute restore image` downloads and reboots in one step. If your FortiSwitchOS release can write the image to the other partition
-without rebooting, enter those commands on its Switch types page and test them on one switch first.
+All built-in types can stage:
+- **FortiSwitch:** `execute stage image tftp {firmware} {tftp}`, then `execute reboot`. This needs FortiSwitchOS 7.4 or later;
+  on 7.0 the stage command fails (nothing is changed). For 7.0, use `execute restore secondary-image tftp {firmware} {tftp}` to stage
+  and `execute set-next-reboot secondary` + `execute reboot` to activate, after `set image-rotation disable` under `config system global`.
+- **Cisco CBS250/350:** `boot system tftp://{tftp}/{firmware}`, then `reload`.
+- **Cisco CBS220:** copies the image into the slot that isn't running and selects it with `boot system`, then `reload`.
+
+These commands come from the vendors' CLI references and were checked against simulated switches, not real ones:
+try a stage and an activate on one switch of each kind before a wide rollout.
 
 ## Switch types
 Everything vendor-specific is on the **Switch types** tab: login, firmware, how to recognise the switch, and the commands.
@@ -118,11 +124,19 @@ Everything vendor-specific is on the **Switch types** tab: login, firmware, how 
 - **Detection:** switches listed as `auto` (or with no type) are matched against each type's identify regex, in the order of the list
   (use ↑/↓ to change it). One login is made per username/password/port in use; a rejected login just moves on to the next type.
   Starting a run with `auto` switches asks for the passwords of all detectable types.
+- **Answers to specific prompts** (Advanced): one `regex => answer` per line, checked before the generic (y/n) answer;
+  `{enter}` sends Enter. The CBS220 uses it to answer **n** to "Do you want to reboot now? (y/n)" after copying firmware,
+  and to confirm `reload`'s `[confirm]`.
+- **Placeholders read from the switch:** one `name: command => regex` per line. After the switch is identified, the command runs
+  and the regex's first group becomes `{name}` in all commands. The CBS220 uses
+  `inactiveimage: show bootvar => …Not active` to copy firmware into the image slot that isn't running.
+  If a placeholder can't be read, any command that uses it fails instead of running. **Test on a switch** shows the values.
 - **Restore default commands and patterns** is available for the built-in types.
-- **Built-in types** (FortiSwitch, Cisco CBS) are defined in [`SwitchTypes/`](SwitchTypes/) in the same JSON format as an export,
+- **Built-in types** (FortiSwitch, Cisco CBS250/350, Cisco CBS220) are defined in [`SwitchTypes/`](SwitchTypes/) in the same JSON format as an export,
   and compiled into the program as resources. A new settings database gets them on first launch; after that, the database's
   copy is what's used, so updating a built-in file never overwrites an installation's edits ("Restore default commands and patterns"
-  reads the built-in file). To add another built-in type, add a `NN-name.json` file there; the number sets its place in the list.
+  reads the built-in file). A built-in type added in a newer version (like the CBS220) is added to existing databases once;
+  if you delete it, it stays deleted. To add another built-in type, add a `NN-name.json` file there; the number sets its place in the list.
 
 ### Switch type files (import / export)
 **Export** downloads the selected type as JSON, **Export all** downloads every type in one file, and **Import…** adds or updates
@@ -159,23 +173,36 @@ which starts from an existing or built-in type, so only the differences are need
 10.0.2.30
 10.0.2.31, auto, access-sw3
 ```
-- The type is a type's key, name or alias (e.g. `fortiswitch`, `forti`, `cbs`, `cisco`). Without one, or with `auto`, it is detected.
+- The type is a type's key, name or alias (e.g. `fortiswitch`, `forti`, `cbs`, `cisco`, `cbs220`). Without one, or with `auto`, it is detected.
 - Without a name, the switch's hostname is used.
 - Without a subnet, it's calculated from the IP and the prefix length (default /24).
 
 ## Default commands (editable on the Switch types tab)
-| | FortiSwitch | Cisco CBS |
-|---|---|---|
-| Backup | `execute backup config tftp {backupfile} {tftp}` | `copy running-config tftp://{tftp}/{backupfile}` |
-| Upgrade | `execute restore image tftp {firmware} {tftp}` | `boot system tftp://{tftp}/{firmware}` then `reload` |
-| Stage / Activate | (none) | `boot system tftp://{tftp}/{firmware}` / `reload` |
-| Version | `get system status` | `show version` |
+| | FortiSwitch | Cisco CBS250/350 | Cisco CBS220 |
+|---|---|---|---|
+| Identify | `get system status` | `show system` | `show version` (Model Number) |
+| Backup | `execute backup config tftp {backupfile} {tftp}` | `copy running-config tftp://{tftp}/{backupfile}` | `copy running-config tftp://{tftp}/{backupfile}` |
+| Upgrade | `execute restore image tftp {firmware} {tftp}` | `boot system tftp://{tftp}/{firmware}`, `reload` | `copy tftp://{tftp}/{firmware} flash://{inactiveimage}`, `boot system {inactiveimage}` (config mode), `reload` |
+| Stage | `execute stage image tftp {firmware} {tftp}` | `boot system tftp://{tftp}/{firmware}` | as Upgrade, without `reload` |
+| Activate | `execute reboot` | `reload` | `reload` |
+| Version | `get system status` | `show version` | `show version` |
 
 Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
 
 ## Data
 - **Settings:** a SQLite database, `settings.db`, in `%APPDATA%\SwitchUpdater` or `~/.config/SwitchUpdater`.
-  Passwords are never saved. Missing passwords are asked for when you press Start.
+  Missing switch passwords are asked for when you press Start.
+- **Switch passwords:** kept in memory only, unless you tick **Remember** (on a type's page, or in the password prompt at Start).
+  Remembered passwords are encrypted and stored in `settings.db` (table `saved_passwords`), so they survive restarts.
+  - The encryption keys are in the `keys` folder next to `settings.db`. On Windows they are protected with DPAPI for the
+    account running SwitchUpdater; on Linux/macOS the folder is readable only by that account.
+    Anyone who can read both `settings.db` and `keys` as that account can recover the passwords, so restrict access to the data folder
+    and keep it out of shared backups.
+  - Copying `settings.db` to another machine or user doesn't carry the passwords over: they can't be decrypted there
+    and are simply asked for again.
+  - **Forget** on a type's page removes the password from memory and from the database. Setting a password without Remember
+    also deletes the saved copy, and deleting a type deletes its saved password.
+  - The same keys sign the login cookie, so restarting the server no longer logs browsers out (once, after upgrading, everyone logs in again).
   Settings from versions before switch types existed are carried over to the built-in types automatically.
 - **Staged firmware:** the `staged` table in `settings.db` (switch address, firmware file, time).
 - **Run output:** each run writes the full SSH transcript per switch and a `summary.csv` to the log folder.

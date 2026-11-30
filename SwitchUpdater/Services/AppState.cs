@@ -22,11 +22,16 @@ public sealed class AppState
     /// <summary>Changes whenever the list is re-parsed (switch ids are reassigned), so clients drop their selection.</summary>
     public int ListVersion { get; private set; }
 
-    public AppState(TftpServer tftp, ILogger<AppState> log)
+    private readonly PasswordVault _vault;
+    private readonly HashSet<string> _saved = new(StringComparer.OrdinalIgnoreCase);
+
+    public AppState(TftpServer tftp, PasswordVault vault, ILogger<AppState> log)
     {
         _tftp = tftp;
+        _vault = vault;
         _log = log;
         Settings = AppSettings.Load();
+        _saved.UnionWith(_vault.LoadInto(Settings.Types));
         ApplyList(Settings.SwitchListText);
         _tftp.Configure(Settings);
     }
@@ -49,6 +54,9 @@ public sealed class AppState
             bool listChanged = incoming.SubnetPrefixLength != Settings.SubnetPrefixLength || TypeNames(incoming) != TypeNames(Settings);
             Settings = incoming;
             Save();
+            if (_saved.RemoveWhere(k => Settings.Profile(k) is null) > 0)
+                try { _vault.Retain(Settings.Types.Select(t => t.Key)); }
+                catch (Exception ex) { _log.LogError(ex, "Could not remove saved passwords of deleted types"); }
             if (tftpChanged) _tftp.Configure(Settings);
             else _tftp.UseSettings(Settings); // timing settings apply without a restart
             if (listChanged) ApplyListLocked(Settings.SwitchListText);
@@ -61,15 +69,44 @@ public sealed class AppState
     private static string TypeNames(AppSettings s) =>
         string.Join('|', s.Types.Select(t => $"{t.Key}:{t.Port}:{string.Join(',', t.Names())}"));
 
-    public void SetCredentials(string type, string? username, string password)
+    /// <summary>True when the type's password is saved (encrypted) and survives restarts.</summary>
+    public bool IsPasswordSaved(string type) => _saved.Contains(type);
+
+    /// <summary>
+    /// Sets a type's password for this session. With <paramref name="remember"/> it is also saved (encrypted);
+    /// without, a previously saved password for the type is forgotten. Returns an error message, or null.
+    /// </summary>
+    public string? SetCredentials(string type, string? username, string password, bool remember = false)
     {
-        if (Settings.Profile(type) is not { } p) return;
+        if (Settings.Profile(type) is not { } p) return $"Unknown switch type '{type}'";
         if (!string.IsNullOrWhiteSpace(username) && username.Trim() != p.Username)
         {
             p.Username = username.Trim();
             Save();
         }
         p.Password = password;
+        ChangeTracker.Bump();
+        try
+        {
+            if (remember) { _vault.Save(p.Key, password); _saved.Add(p.Key); }
+            else if (_saved.Remove(p.Key)) _vault.Forget(p.Key);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not update the saved password for {Type}", p.Key);
+            return $"The password is set for this session, but could not be saved: {ex.Message}";
+        }
+        finally { ChangeTracker.Bump(); }
+    }
+
+    /// <summary>Clears a type's password, from memory and from the saved passwords.</summary>
+    public void ForgetPassword(string type)
+    {
+        if (Settings.Profile(type) is { } p) p.Password = "";
+        if (_saved.Remove(type))
+            try { _vault.Forget(type); }
+            catch (Exception ex) { _log.LogError(ex, "Could not forget the saved password for {Type}", type); }
         ChangeTracker.Bump();
     }
 
@@ -91,6 +128,8 @@ public sealed class AppState
             to.UpgradeCommands = from.UpgradeCommands;
             to.StageCommands = from.StageCommands;
             to.ActivateCommands = from.ActivateCommands;
+            to.PromptAnswers = from.PromptAnswers;
+            to.SwitchVariables = from.SwitchVariables;
             to.ErrorPattern = from.ErrorPattern;
             to.ConfirmResponse = from.ConfirmResponse;
             Save();

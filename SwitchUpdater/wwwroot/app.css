@@ -241,3 +241,4 @@ select.dim { opacity: .5; }
 .test-card td { white-space: normal; vertical-align: top; }
 .test-log { max-height: 360px; min-height: 0; }
 #newTypeDialog .row { grid-template-columns: 90px 1fr; }
+a.button { text-decoration: none; }

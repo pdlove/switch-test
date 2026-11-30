@@ -81,6 +81,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 if (expectation is not null) expectation.SwitchName = name;
             }
             vars["backupfile"] = Expand(profile.BackupFileName, vars);
+            await ReadSwitchVariablesAsync(s, e, profile, vars, cmdTimeout, ct);
             e.FirmwareUsed = vars["firmware"];
             if (settings.DoBackup) e.BackupFile = vars["backupfile"];
             expectation?.AddFile(vars["firmware"]);
@@ -244,6 +245,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             if (e.Hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is not null)
                 name = e.Name;
             vars["backupfile"] = Expand(profile.BackupFileName, vars);
+            await ReadSwitchVariablesAsync(s, e, profile, vars, cmdTimeout, ct);
 
             e.EnterStage(Stage.RunningScript);
             var cmds = Commands(job.Commands, vars).ToList();
@@ -317,6 +319,35 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             ["firmware"] = "",
             ["backupfile"] = "",
         };
+    }
+
+    /// <summary>Marks a switch placeholder that could not be read; a command using it fails instead of running.</summary>
+    private const string Unread = "\u0000unread:";
+
+    /// <summary>Runs the type's "placeholders read from the switch" (e.g. which image slot is inactive).</summary>
+    private static async Task ReadSwitchVariablesAsync(SshSession s, SwitchEntry e, TypeProfile profile,
+        Dictionary<string, string> vars, TimeSpan timeout, CancellationToken ct)
+    {
+        List<TypeProfile.SwitchVariable> list;
+        try { list = profile.ParseSwitchVariables(); }
+        catch (FormatException ex) { throw new StepFailed(ex.Message); }
+        var outputs = new Dictionary<string, string>();
+        foreach (var v in list)
+        {
+            var cmd = Expand(v.Command, vars);
+            if (!outputs.TryGetValue(cmd, out var output)) outputs[cmd] = output = await s.RunAsync(cmd, timeout, ct);
+            var m = Regex.Match(output, v.Pattern);
+            if (m.Success)
+            {
+                vars[v.Name] = (m.Groups.Count > 1 ? m.Groups[1].Value : m.Value).Trim();
+                e.Info($"{{{v.Name}}} = {vars[v.Name]}");
+            }
+            else
+            {
+                vars[v.Name] = Unread + v.Name;
+                e.Info($"Could not read {{{v.Name}}}: '{cmd}' output did not match its regex");
+            }
+        }
     }
 
     private static void SetTypeVars(SwitchEntry e, TypeProfile profile, Dictionary<string, string> vars)
@@ -806,7 +837,10 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         text.Replace("\r", "").Split('\n')
             .Select(l => l.Trim())
             .Where(l => l.Length > 0 && !l.StartsWith('#'))
-            .Select(l => Expand(l, vars));
+            .Select(l => Expand(l, vars))
+            .Select(l => l.Contains(Unread)
+                ? throw new StepFailed($"'{l[..l.IndexOf(Unread)]}…' needs {{{Regex.Match(l, Unread + @"(\w+)").Groups[1].Value}}}, which could not be read from the switch (see its log)")
+                : l);
 
     public static string Expand(string template, Dictionary<string, string> vars) =>
         Regex.Replace(template, @"\{(\w+)\}", m => vars.TryGetValue(m.Groups[1].Value.ToLowerInvariant(), out var v) ? v : m.Value);

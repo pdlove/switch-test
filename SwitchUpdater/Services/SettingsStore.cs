@@ -20,6 +20,10 @@ public sealed class SettingsStore(string path)
     private const string General = "General";
     private const string TypePrefix = "Type:";
     private const string TypeKeys = "TypeKeys";
+    /// <summary>Built-in type keys already offered to this database; newer built-ins are added once, deleted ones stay deleted.</summary>
+    private const string BuiltInsSeen = "BuiltInTypesSeen";
+    /// <summary>The built-ins that existed before <see cref="BuiltInsSeen"/> was recorded.</summary>
+    private static readonly string[] OriginalBuiltIns = ["fortiswitch", "cbs"];
     private static readonly Dictionary<string, string> LegacySections = new() { ["FortiSwitch"] = "fortiswitch", ["CiscoCbs"] = "cbs" };
 
     private SqliteConnection Open()
@@ -68,6 +72,29 @@ public sealed class SettingsStore(string path)
                 .Select(k => TypeProfile.BuiltIn(k) ?? TypeProfile.Blank(k, k)).ToList();
             foreach (var (section, key, value) in rows.Where(r => r.Section.StartsWith(TypePrefix)))
                 if (settings.Profile(section[TypePrefix.Length..]) is { } t) Apply(t, key, value);
+
+            // Built-in types added in a later version (e.g. Cisco CBS220) appear once in existing databases.
+            var seenText = rows.FirstOrDefault(r => r.Section == General && r.Key == BuiltInsSeen).Value;
+            var seen = seenText?.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet() ?? [.. OriginalBuiltIns];
+            var builtIns = TypeProfile.BuiltIns();
+            bool added = false;
+            foreach (var b in builtIns.Where(b => !seen.Contains(b.Key) && settings.Profile(b.Key) is null))
+            {
+                var used = settings.Types.SelectMany(t => t.Names()).ToHashSet();
+                if (b.Names().Any(used.Contains)) continue; // a user type already uses one of its names
+                settings.Types.Add(b);
+                added = true;
+            }
+            var allSeen = string.Join(',', seen.Union(builtIns.Select(b => b.Key)).Order());
+            if (added || seenText != allSeen)
+            {
+                try
+                {
+                    if (added) Save(settings);
+                    PutGeneral(BuiltInsSeen, allSeen);
+                }
+                catch (SqliteException) { /* read-only database: offered again next time */ }
+            }
         }
         else
         {
@@ -76,7 +103,11 @@ public sealed class SettingsStore(string path)
             // so later versions of the built-in files never change an existing installation's types.
             foreach (var (section, key, value) in rows.Where(r => LegacySections.ContainsKey(r.Section)))
                 if (settings.Profile(LegacySections[section]) is { } t && key != nameof(TypeProfile.Key)) Apply(t, key, value);
-            try { Save(settings); }
+            try
+            {
+                Save(settings);
+                PutGeneral(BuiltInsSeen, string.Join(',', TypeProfile.BuiltIns().Select(b => b.Key).Order()));
+            }
             catch (SqliteException) { /* read-only database: the types are simply imported again next time */ }
         }
         return settings;
@@ -114,6 +145,17 @@ public sealed class SettingsStore(string path)
             foreach (var prop in StoredProperties(typeof(TypeProfile)))
                 Put(TypePrefix + t.Key, prop.Name, prop.GetValue(t));
         tx.Commit();
+    }
+
+    private void PutGeneral(string key, string value)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO settings (section, key, value) VALUES ($s, $k, $v)";
+        cmd.Parameters.AddWithValue("$s", General);
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$v", value);
+        cmd.ExecuteNonQuery();
     }
 
     // ---------------- staged firmware ----------------

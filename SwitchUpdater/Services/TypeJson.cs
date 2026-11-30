@@ -27,6 +27,7 @@ public static class TypeJson
         nameof(TypeProfile.SessionInitCommands), nameof(TypeProfile.BackupCommands), nameof(TypeProfile.PreUpdateCommands),
         nameof(TypeProfile.UpgradeCommands), nameof(TypeProfile.PostUpdateCommands),
         nameof(TypeProfile.StageCommands), nameof(TypeProfile.ActivateCommands),
+        nameof(TypeProfile.PromptAnswers), nameof(TypeProfile.SwitchVariables),
     };
 
     public static string Export(IEnumerable<TypeProfile> types, bool single)

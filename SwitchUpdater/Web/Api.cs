@@ -12,7 +12,9 @@ public static class Api
 {
     public record LoginRequest(string? Password);
     public record ListRequest(string Text);
-    public record Credential(string Type, string? Username, string Password);
+    /// <summary><see cref="Remember"/>: also save the password (encrypted) so it survives restarts.</summary>
+    public record Credential(string Type, string? Username, string Password, bool Remember = false);
+    public record TypeRequest(string Type);
     /// <summary><see cref="Ids"/> null = all switches; otherwise only the selected ones.</summary>
     public record StartRequest(List<Credential>? Credentials, List<int>? Ids);
     public record IdsRequest(List<int>? Ids);
@@ -161,9 +163,10 @@ public static class Api
 
         api.MapPost("/credentials", (List<Credential> creds, AppState st) =>
         {
-            foreach (var c in creds) st.SetCredentials(c.Type, c.Username, c.Password);
-            return Results.Ok();
+            var errors = creds.Select(c => st.SetCredentials(c.Type, c.Username, c.Password, c.Remember)).OfType<string>().ToList();
+            return errors.Count == 0 ? Results.Ok() : Results.BadRequest(new { error = string.Join("; ", errors) });
         });
+        api.MapPost("/credentials/forget", (TypeRequest req, AppState st) => { st.ForgetPassword(req.Type); return Results.Ok(); });
 
         api.MapPut("/list", (ListRequest req, AppState st) =>
             st.ApplyList(req.Text) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok(new { st.ListErrors }));
@@ -171,7 +174,7 @@ public static class Api
         api.MapPost("/start", (StartRequest? req, AppState st) =>
         {
             foreach (var c in req?.Credentials ?? [])
-                if (!string.IsNullOrEmpty(c.Password)) st.SetCredentials(c.Type, c.Username, c.Password);
+                if (!string.IsNullOrEmpty(c.Password)) st.SetCredentials(c.Type, c.Username, c.Password, c.Remember);
             var ids = req?.Ids;
             var count = st.PendingTargets(ids).Count;
             return st.Start(ids) switch
@@ -191,7 +194,7 @@ public static class Api
         api.MapPost("/script", (ScriptRequest req, AppState st) =>
         {
             foreach (var c in req.Credentials ?? [])
-                if (!string.IsNullOrEmpty(c.Password)) st.SetCredentials(c.Type, c.Username, c.Password);
+                if (!string.IsNullOrEmpty(c.Password)) st.SetCredentials(c.Type, c.Username, c.Password, c.Remember);
             var ids = req.Ids ?? [];
             return st.StartScript(ids, req.Script ?? "", req.WaitForReboot) switch
             {
@@ -252,6 +255,12 @@ public static class Api
                 try { _ = new System.Text.RegularExpressions.Regex(rx); }
                 catch (ArgumentException ex) { return $"{p.Name}: invalid regex '{rx}': {ex.Message}"; }
             }
+            try
+            {
+                p.ParsePromptAnswers();
+                p.ParseSwitchVariables();
+            }
+            catch (FormatException ex) { return ex.Message; }
         }
         return null;
     }
@@ -270,7 +279,7 @@ public static class Api
             listErrors = st.ListErrors,
             uiPasswordFromConfig = cfg["UiPassword"] is { Length: > 0 },
             listVersion = st.ListVersion,
-            types = st.Settings.Types.Select(t => new { t.Key, name = t.Name, passwordSet = t.Password.Length > 0, t.CanStage, t.CanIdentify }),
+            types = st.Settings.Types.Select(t => new { t.Key, name = t.Name, passwordSet = t.Password.Length > 0, passwordSaved = st.IsPasswordSaved(t.Key), t.CanStage, t.CanIdentify }),
             counts = new
             {
                 total = list.Count,

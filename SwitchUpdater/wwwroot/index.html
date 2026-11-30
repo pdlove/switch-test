@@ -187,8 +187,9 @@
 <dialog id="pwDialog">
   <form method="dialog" id="pwForm">
     <h3>Switch credentials</h3>
-    <p class="help">Enter the SSH credentials for this run. Passwords are kept in memory only and are never saved.</p>
+    <p class="help">Enter the SSH credentials. Unless you tick Remember, passwords are kept in memory only and asked for again after a restart.</p>
     <div id="pwFields"></div>
+    <label class="inline remember"><input type="checkbox" id="pwRemember"> Remember these passwords on this server (encrypted)</label>
     <p id="pwError" class="error" hidden>Every password is required.</p>
     <div class="toolbar right">
       <button type="button" id="pwCancel">Cancel</button>
