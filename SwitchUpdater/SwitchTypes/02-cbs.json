@@ -1,0 +1,44 @@
+// Built-in switch type, compiled into SwitchUpdater as an embedded resource.
+// It is imported into a new settings database, and used by "Restore default commands and patterns".
+// Same format as the Switch types tab's Export/Import (see README). The number in the file name sets the order.
+{
+  "key": "cbs",
+  "displayName": "Cisco CBS",
+  "aliases": [
+    "cisco",
+    "ciscocbs",
+    "cbs250",
+    "cbs350"
+  ],
+  "username": "cisco",
+  "port": 22,
+  "firmwareFile": "",
+  "targetVersion": "",
+  "backupFileName": "{hostname}_{date}_{time}.cfg",
+  "sessionInitCommands": [
+    "terminal datadump"
+  ],
+  "identifyCommand": "show system",
+  "identifyPattern": "\\b(CBS\\d+[\\w-]*)",
+  "hostnamePattern": "(?im)^\\s*(?:Hostname|System Name)\\s*:\\s*(\\S+)",
+  "versionCommand": "show version",
+  "versionPattern": "Version:\\s*([\\d.]+)",
+  "backupCommands": [
+    "copy running-config tftp://{tftp}/{backupfile}"
+  ],
+  "preUpdateCommands": [],
+  "upgradeCommands": [
+    "boot system tftp://{tftp}/{firmware}",
+    "reload"
+  ],
+  "postUpdateCommands": [],
+  // "boot system" writes the image to the inactive slot and makes it active at the next reboot.
+  "stageCommands": [
+    "boot system tftp://{tftp}/{firmware}"
+  ],
+  "activateCommands": [
+    "reload"
+  ],
+  "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror:|unrecognized|incomplete command|invalid)",
+  "confirmResponse": "Y"
+}

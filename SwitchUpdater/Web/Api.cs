@@ -117,7 +117,7 @@ public static class Api
             List<string> notes;
             try
             {
-                (imported, notes) = TypeJson.Import(text, st.Settings);
+                (imported, notes) = TypeJson.Import(text, n => st.Settings.FindType(n) ?? TypeProfile.BuiltIn(n));
             }
             catch (FormatException ex)
             {

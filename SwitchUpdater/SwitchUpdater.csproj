@@ -13,4 +13,9 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Built-in switch types: imported into a new settings database (see TypeProfile.BuiltIns). -->
+    <EmbeddedResource Include="SwitchTypes\*.json" LogicalName="SwitchTypes/%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

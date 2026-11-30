@@ -119,6 +119,10 @@ Everything vendor-specific is on the **Switch types** tab: login, firmware, how 
   (use ↑/↓ to change it). One login is made per username/password/port in use; a rejected login just moves on to the next type.
   Starting a run with `auto` switches asks for the passwords of all detectable types.
 - **Restore default commands and patterns** is available for the built-in types.
+- **Built-in types** (FortiSwitch, Cisco CBS) are defined in [`SwitchTypes/`](SwitchTypes/) in the same JSON format as an export,
+  and compiled into the program as resources. A new settings database gets them on first launch; after that, the database's
+  copy is what's used, so updating a built-in file never overwrites an installation's edits ("Restore default commands and patterns"
+  reads the built-in file). To add another built-in type, add a `NN-name.json` file there; the number sets its place in the list.
 
 ### Switch type files (import / export)
 **Export** downloads the selected type as JSON, **Export all** downloads every type in one file, and **Import…** adds or updates

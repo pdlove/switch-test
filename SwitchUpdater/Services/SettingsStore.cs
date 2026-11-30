@@ -11,7 +11,8 @@ namespace SwitchUpdater.Services;
 /// (their order is General/TypeKeys). Only string/int/bool/enum properties are stored;
 /// [NotPersisted] properties (passwords) are skipped.
 /// Keys missing from the database keep their defaults, so new settings appear automatically.
-/// Older databases with "FortiSwitch" / "CiscoCbs" sections are read into the built-in types.
+/// A database without stored types gets the built-in types (embedded SwitchTypes/*.json) written into it;
+/// older databases' "FortiSwitch" / "CiscoCbs" sections are applied to those first.
 /// The "staged" table remembers firmware staged on switches but not yet activated.
 /// </summary>
 public sealed class SettingsStore(string path)
@@ -70,8 +71,13 @@ public sealed class SettingsStore(string path)
         }
         else
         {
+            // New database (or one from before switch types existed): import the built-in types from the
+            // embedded SwitchTypes/*.json, apply any old FortiSwitch/CiscoCbs settings, and store the result,
+            // so later versions of the built-in files never change an existing installation's types.
             foreach (var (section, key, value) in rows.Where(r => LegacySections.ContainsKey(r.Section)))
                 if (settings.Profile(LegacySections[section]) is { } t && key != nameof(TypeProfile.Key)) Apply(t, key, value);
+            try { Save(settings); }
+            catch (SqliteException) { /* read-only database: the types are simply imported again next time */ }
         }
         return settings;
     }

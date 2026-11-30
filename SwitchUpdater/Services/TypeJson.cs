@@ -49,7 +49,8 @@ public static class TypeJson
     }
 
     /// <summary>Reads a file's types. Throws <see cref="FormatException"/> with a message for the user.</summary>
-    public static (List<TypeProfile> Types, List<string> Notes) Import(string json, AppSettings current)
+    /// <param name="findBase">Resolves a "basedOn" name to the type to start from (null if unknown).</param>
+    public static (List<TypeProfile> Types, List<string> Notes) Import(string json, Func<string, TypeProfile?> findBase)
     {
         JsonNode? root;
         try
@@ -83,7 +84,7 @@ public static class TypeJson
             TypeProfile t;
             if (Get(o, "basedOn")?.ToString() is { Length: > 0 } basedOn)
             {
-                var b = current.FindType(basedOn) ?? TypeProfile.BuiltIn(basedOn)
+                var b = findBase(basedOn)
                         ?? throw new FormatException($"{where}: basedOn '{basedOn}' is not an existing or built-in type");
                 t = b.Clone();
                 t.Password = "";

@@ -1,0 +1,36 @@
+// Built-in switch type, compiled into SwitchUpdater as an embedded resource.
+// It is imported into a new settings database, and used by "Restore default commands and patterns".
+// Same format as the Switch types tab's Export/Import (see README). The number in the file name sets the order.
+{
+  "key": "fortiswitch",
+  "displayName": "FortiSwitch",
+  "aliases": [
+    "forti",
+    "fsw",
+    "fortinet"
+  ],
+  "username": "admin",
+  "port": 22,
+  "firmwareFile": "",
+  "targetVersion": "",
+  "backupFileName": "{hostname}_{date}_{time}.conf",
+  "sessionInitCommands": [],
+  "identifyCommand": "get system status",
+  "identifyPattern": "(FortiSwitch[\\w-]*)",
+  "hostnamePattern": "(?im)^\\s*(?:Hostname|System Name)\\s*:\\s*(\\S+)",
+  "versionCommand": "get system status",
+  "versionPattern": "Version:.*?\\b(v\\d+\\.\\d+\\.\\d+[^\\s,]*(?:,build\\d+)?)",
+  "backupCommands": [
+    "execute backup config tftp {backupfile} {tftp}"
+  ],
+  "preUpdateCommands": [],
+  "upgradeCommands": [
+    "execute restore image tftp {firmware} {tftp}"
+  ],
+  "postUpdateCommands": [],
+  // "execute restore image" downloads and reboots in one step, so staging isn't set up.
+  "stageCommands": [],
+  "activateCommands": [],
+  "errorPattern": "(?i)(command fail|\\bfail(ed|ure)?\\b|unknown action|parse error|\\berror:|invalid)",
+  "confirmResponse": "y"
+}

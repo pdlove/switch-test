@@ -102,56 +102,39 @@ public sealed partial class TypeProfile
     public const string AutoKey = "auto";
 
     // ---------------- built-in types ----------------
+    // Defined in SwitchTypes/*.json, compiled in as embedded resources (in file-name order).
 
-    public static IReadOnlyList<TypeProfile> BuiltIns() => [DefaultFortiSwitch(), DefaultCiscoCbs()];
+    private static readonly Lazy<IReadOnlyList<TypeProfile>> EmbeddedBuiltIns = new(LoadBuiltIns);
 
-    public static TypeProfile? BuiltIn(string key) => BuiltIns().FirstOrDefault(t => t.Key == key);
+    /// <summary>The built-in types, as fresh copies.</summary>
+    public static IReadOnlyList<TypeProfile> BuiltIns() => EmbeddedBuiltIns.Value.Select(t => t.Clone()).ToList();
 
-    public static TypeProfile DefaultFortiSwitch() => new()
+    public static TypeProfile? BuiltIn(string key) =>
+        EmbeddedBuiltIns.Value.FirstOrDefault(t => string.Equals(t.Key, key, StringComparison.OrdinalIgnoreCase))?.Clone();
+
+    private static IReadOnlyList<TypeProfile> LoadBuiltIns()
     {
-        Key = "fortiswitch",
-        DisplayName = "FortiSwitch",
-        Aliases = "forti, fsw, fortinet",
-        Username = "admin",
-        BackupFileName = "{hostname}_{date}_{time}.conf",
-        SessionInitCommands = "",
-        IdentifyCommand = "get system status",
-        IdentifyPattern = @"(FortiSwitch[\w-]*)",
-        VersionCommand = "get system status",
-        VersionPattern = @"Version:.*?\b(v\d+\.\d+\.\d+[^\s,]*(?:,build\d+)?)",
-        BackupCommands = "execute backup config tftp {backupfile} {tftp}",
-        PreUpdateCommands = "",
-        UpgradeCommands = "execute restore image tftp {firmware} {tftp}",
-        PostUpdateCommands = "",
-        // "execute restore image" downloads and reboots in one go, so staging isn't set up by default.
-        StageCommands = "",
-        ActivateCommands = "",
-        ErrorPattern = @"(?i)(command fail|\bfail(ed|ure)?\b|unknown action|parse error|\berror:|invalid)",
-        ConfirmResponse = "y",
-    };
-
-    public static TypeProfile DefaultCiscoCbs() => new()
-    {
-        Key = "cbs",
-        DisplayName = "Cisco CBS",
-        Aliases = "cisco, ciscocbs, cbs250, cbs350",
-        Username = "cisco",
-        BackupFileName = "{hostname}_{date}_{time}.cfg",
-        SessionInitCommands = "terminal datadump",
-        IdentifyCommand = "show system",
-        IdentifyPattern = @"\b(CBS\d+[\w-]*)",
-        VersionCommand = "show version",
-        VersionPattern = @"Version:\s*([\d.]+)",
-        BackupCommands = "copy running-config tftp://{tftp}/{backupfile}",
-        PreUpdateCommands = "",
-        UpgradeCommands = "boot system tftp://{tftp}/{firmware}\nreload",
-        PostUpdateCommands = "",
-        // "boot system" writes the image to the inactive slot and makes it active at the next reboot.
-        StageCommands = "boot system tftp://{tftp}/{firmware}",
-        ActivateCommands = "reload",
-        ErrorPattern = @"(?im)(^\s*% |\bfail(ed|ure)?\b|\berror:|unrecognized|incomplete command|invalid)",
-        ConfirmResponse = "Y",
-    };
+        var asm = typeof(TypeProfile).Assembly;
+        var list = new List<TypeProfile>();
+        foreach (var name in asm.GetManifestResourceNames()
+                     .Where(n => n.StartsWith("SwitchTypes/", StringComparison.Ordinal) && n.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                     .Order(StringComparer.Ordinal))
+        {
+            using var stream = asm.GetManifestResourceStream(name)!;
+            using var reader = new StreamReader(stream);
+            try
+            {
+                // basedOn may refer to a built-in defined in an earlier file.
+                list.AddRange(Services.TypeJson.Import(reader.ReadToEnd(),
+                    n => list.FirstOrDefault(t => t.Names().Contains(NormalizeName(n)))).Types);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidOperationException($"Built-in switch type resource {name} is invalid: {ex.Message}", ex);
+            }
+        }
+        return list;
+    }
 
     /// <summary>A new type: generic prompts and patterns, commands left for the user to fill in.</summary>
     public static TypeProfile Blank(string key, string displayName) => new()
