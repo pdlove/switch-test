@@ -216,6 +216,7 @@ public static class Api
 
         api.MapGet("/tftp/files", (TftpServer tftp) => Results.Json(tftp.ListFiles(), Json));
         MapFirmware(api);
+        MapConfigs(api);
     }
 
     // ---------------- firmware files (the built-in TFTP server's folder) ----------------
@@ -301,6 +302,41 @@ public static class Api
             FirmwareCall(async () => Results.Json(await fw.ChecksumsAsync(path, ct), Json)));
     }
 
+    // ---------------- config archive ----------------
+
+    private static void MapConfigs(RouteGroupBuilder api)
+    {
+        api.MapGet("/configs", (ConfigArchive ar) => Results.Json(ar.Switches(), Json));
+        api.MapGet("/configs/versions", (string @switch, ConfigArchive ar) => Results.Json(ar.Versions(@switch), Json));
+
+        // Diff of version "to" against "from" (default: the version before it). full=true returns every line, not just hunks.
+        api.MapGet("/configs/diff", (long to, long? from, bool? full, ConfigArchive ar, AppState st) =>
+        {
+            if (ar.Get(to) is not { } newer) return Results.NotFound(new { error = "No such version" });
+            var fromId = from ?? newer.Version.PreviousId;
+            (ConfigArchive.Version Version, string Content)? older = fromId is { } f ? ar.Get(f) : null;
+            if (fromId is not null && older is null) return Results.NotFound(new { error = "No such version" });
+            var ignore = st.Settings.Profile(newer.Version.Type)?.ConfigIgnorePattern ?? "";
+            var diff = LineDiff.Compare(ConfigArchive.Lines(older?.Content ?? "", ignore), ConfigArchive.Lines(newer.Content, ignore));
+            int ignored = ConfigArchive.Lines(newer.Content, null).Count - ConfigArchive.Lines(newer.Content, ignore).Count;
+            return Results.Json(new
+            {
+                from = older?.Version,
+                to = newer.Version,
+                added = diff.Count(l => l.Kind == LineDiff.Kind.Added),
+                removed = diff.Count(l => l.Kind == LineDiff.Kind.Removed),
+                ignoredLines = ignored,
+                ignorePattern = ignore,
+                hunks = full == true ? [new LineDiff.Hunk(1, 1, diff)] : LineDiff.Hunks(diff),
+            }, Json);
+        });
+
+        api.MapGet("/configs/raw/{id:long}", (long id, ConfigArchive ar) =>
+            ar.Get(id) is { } v
+                ? Results.File(System.Text.Encoding.UTF8.GetBytes(v.Content), "text/plain; charset=utf-8", v.Version.File)
+                : Results.NotFound());
+    }
+
     private static async Task<IResult> FirmwareCall(Func<Task<IResult>> action)
     {
         try { return await action(); }
@@ -343,7 +379,7 @@ public static class Api
                 names[n] = p.Key;
             }
             if (s.Types.Count(t => t.Key == p.Key) > 1) return $"Type key '{p.Key}' is used twice";
-            foreach (var rx in new[] { p.IdentifyPattern, p.HostnamePattern, p.VersionPattern, p.ErrorPattern })
+            foreach (var rx in new[] { p.IdentifyPattern, p.HostnamePattern, p.VersionPattern, p.ErrorPattern, p.ConfigIgnorePattern })
             {
                 if (string.IsNullOrWhiteSpace(rx)) continue;
                 try { _ = new System.Text.RegularExpressions.Regex(rx); }
@@ -403,7 +439,7 @@ public static class Api
             switches = list.Select(e => new
             {
                 e.Id, e.Name, e.Hostname, host = e.HostText, type = e.Type, typeText = st.Settings.TypeText(e), e.AutoDetect, e.Subnet,
-                e.StagedFirmware, e.StagedAt,
+                e.StagedFirmware, e.StagedAt, e.ConfigChange, e.ConfigVersionId, hostKey = e.HostKey,
                 e.Status, e.Stage, stageText = e.Stage.Text(), e.Message, e.Progress, e.TransferBytes, e.TransferTotal,
                 e.VersionBefore, e.VersionAfter, e.Model, e.Elapsed, e.SshUser, e.SshServerVersion, e.SshHostKey,
                 e.SshConnected, e.BackupFile, firmware = e.FirmwareUsed,

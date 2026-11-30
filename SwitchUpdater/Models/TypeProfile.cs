@@ -66,6 +66,9 @@ public sealed partial class TypeProfile
     /// <summary>Staged deployment, step 2: boot into the staged image. The last command must make the switch reboot.</summary>
     public string ActivateCommands { get; set; } = "";
 
+    /// <summary>Config lines matching this regex are left out of config diffs (e.g. a save counter that changes every time).</summary>
+    public string ConfigIgnorePattern { get; set; } = "";
+
     /// <summary>Output of backup/pre/upgrade/post commands matching this regex counts as an error.</summary>
     public string ErrorPattern { get; set; } = "";
 

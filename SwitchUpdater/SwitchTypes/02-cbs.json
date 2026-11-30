@@ -42,6 +42,7 @@
   "activateCommands": [
     "reload"
   ],
+  "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror:|unrecognized|incomplete command|invalid)",
   "confirmResponse": "Y",
   "promptAnswers": []

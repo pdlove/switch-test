@@ -39,6 +39,8 @@
   "activateCommands": [
     "execute reboot"
   ],
+  // The config's save counter changes on every save; leave it out of config diffs.
+  "configIgnorePattern": "^#conf_file_ver=",
   "errorPattern": "(?i)(command fail|\\bfail(ed|ure)?\\b|unknown action|parse error|\\berror:|invalid)",
   "confirmResponse": "y",
   "promptAnswers": []

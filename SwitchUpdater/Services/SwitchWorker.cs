@@ -15,7 +15,7 @@ namespace SwitchUpdater.Services;
 /// </summary>
 /// <param name="firmwareVersions">Version each firmware file installs (Firmware tab); the switch's target version.</param>
 public sealed class SwitchWorker(AppSettings settings, string runLogFolder, TftpServer? tftp,
-    IReadOnlyDictionary<string, string>? firmwareVersions = null)
+    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null)
 {
     private sealed class StepFailed(string message) : Exception(message);
 
@@ -144,8 +144,9 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 e.EnterStage(Stage.BackingUpConfiguration);
                 var bad = await RunListAsync(s, profile.BackupCommands, profile, vars, cmdTimeout, ct);
                 if (bad is not null) throw new StepFailed($"Backup failed: {bad}");
-                var w = await CheckBackupReceivedAsync(e, expectation, vars["backupfile"], ct);
+                var (w, received) = await CheckBackupReceivedAsync(e, expectation, vars["backupfile"], ct);
                 if (w is not null) warnings.Add(w);
+                if (received?.SavedPath is { } saved) ArchiveConfig(e, profile, saved);
             }
 
             // --- Pre-update commands (with staging: in the activate run, right before the reboot) ---
@@ -408,18 +409,41 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         }
     }
 
-    /// <summary>With the built-in TFTP server, confirm the backup file actually arrived.</summary>
-    private static async Task<string?> CheckBackupReceivedAsync(SwitchEntry e, TftpExpectation? exp, string file, CancellationToken ct)
+    /// <summary>With the built-in TFTP server, confirm the backup file actually arrived. Returns a warning or the transfer.</summary>
+    private static async Task<(string? Warning, TransferInfo? Received)> CheckBackupReceivedAsync(SwitchEntry e, TftpExpectation? exp, string file, CancellationToken ct)
     {
-        if (exp is null) return null;
+        if (exp is null) return (null, null);
         for (int i = 0; i < 20; i++)
         {
-            if (exp.Completed.Any(t => t.Direction == TransferDirection.Upload &&
-                                       string.Equals(TftpExpectation.Normalize(t.File), file, StringComparison.OrdinalIgnoreCase)))
-                return null;
+            var t = exp.Completed.FirstOrDefault(t => t.Direction == TransferDirection.Upload &&
+                                                      string.Equals(TftpExpectation.Normalize(t.File), file, StringComparison.OrdinalIgnoreCase));
+            if (t is not null) return (null, t);
             await Task.Delay(250, ct);
         }
-        return "Backup command succeeded but the built-in TFTP server did not receive the file";
+        return ("Backup command succeeded but the built-in TFTP server did not receive the file", null);
+    }
+
+    /// <summary>Stores the received backup in the config archive and compares it with the switch's previous one.</summary>
+    private void ArchiveConfig(SwitchEntry e, TypeProfile profile, string path)
+    {
+        if (archive?.TryAddFile(e, profile.Key, profile.ConfigIgnorePattern, path) is not { } stored) return;
+        var v = stored.Version;
+        e.ConfigVersionId = v.Id;
+        if (stored.Previous is not { } prev)
+        {
+            e.ConfigChange = "first backup";
+            e.Info("Config archive: first backup of this switch");
+        }
+        else if (v.Added + v.Removed == 0)
+        {
+            e.ConfigChange = "unchanged";
+            e.Info($"Config archive: unchanged since {prev.ReceivedAt:g}");
+        }
+        else
+        {
+            e.ConfigChange = $"+{v.Added} −{v.Removed}";
+            e.Info($"Config archive: {v.Added} line(s) added, {v.Removed} removed since {prev.ReceivedAt:g} (Configs tab)");
+        }
     }
 
     private static async Task<IReadOnlyCollection<IPAddress>> ResolveAsync(string host, CancellationToken ct)

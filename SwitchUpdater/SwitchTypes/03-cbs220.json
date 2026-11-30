@@ -48,6 +48,7 @@
   "activateCommands": [
     "reload"
   ],
+  "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror\\b|unrecognized|incomplete command|invalid)",
   "confirmResponse": "y",
   // After the copy the switch offers to reboot: say no (the reload happens separately, or later when staging).

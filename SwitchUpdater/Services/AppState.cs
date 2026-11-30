@@ -27,9 +27,12 @@ public sealed class AppState
     private readonly Dictionary<string, string> _fwVersions = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _saved = new(StringComparer.OrdinalIgnoreCase);
 
-    public AppState(TftpServer tftp, PasswordVault vault, ILogger<AppState> log)
+    private readonly ConfigArchive _archive;
+
+    public AppState(TftpServer tftp, PasswordVault vault, ConfigArchive archive, ILogger<AppState> log)
     {
         _tftp = tftp;
+        _archive = archive;
         _vault = vault;
         _log = log;
         Settings = AppSettings.Load();
@@ -134,6 +137,7 @@ public sealed class AppState
             to.ActivateCommands = from.ActivateCommands;
             to.PromptAnswers = from.PromptAnswers;
             to.SwitchVariables = from.SwitchVariables;
+            to.ConfigIgnorePattern = from.ConfigIgnorePattern;
             to.ErrorPattern = from.ErrorPattern;
             to.ConfirmResponse = from.ConfirmResponse;
             Save();
@@ -327,7 +331,7 @@ public sealed class AppState
         LastError = "";
         Dictionary<string, string> versions;
         lock (_fwVersions) versions = new(_fwVersions, StringComparer.OrdinalIgnoreCase); // fixed for the whole run
-        var runner = new UpdateRunner(Settings, _tftp, script, versions);
+        var runner = new UpdateRunner(Settings, _tftp, script, versions, _archive);
         LastRunFolder = runner.RunLogFolder;
         ChangeTracker.Bump();
 

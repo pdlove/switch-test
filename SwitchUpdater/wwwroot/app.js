@@ -65,6 +65,7 @@ function showTab(name) {
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + name));
   if (name === "types") loadFirmwareList();
   if (name === "firmware") loadFirmware();
+  if (name === "configs") loadConfigs();
 }
 $("#tabs").addEventListener("click", e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 document.addEventListener("click", e => {
@@ -178,7 +179,7 @@ function renderSwitches() {
     <tr data-id="${s.id}" class="${s.id === selectedId ? "selected" : ""} ${ticked.has(s.id) ? "ticked" : ""}">
       <td class="sel"><input type="checkbox" data-tick="${s.id}" ${ticked.has(s.id) ? "checked" : ""}></td>
       <td><span class="pill ${s.status}">${s.status}</span></td>
-      <td>${esc(s.name)}</td>
+      <td>${esc(s.name)}${s.configChange.startsWith("+") ? ` <span class="tag warn" title="Configuration changed since the previous backup">config ${esc(s.configChange)}</span>` : ""}</td>
       <td class="mono small">${esc(s.host)}</td>
       <td>${esc(s.typeText)}</td>
       <td class="mono small">${esc(s.subnet)}</td>
@@ -323,12 +324,17 @@ function renderDetail() {
   $("#dVersion").textContent = s.versionBefore || s.versionAfter ? `${s.versionBefore}  →  ${s.versionAfter}` : "";
   $("#dFirmware").textContent = s.firmware;
   $("#dBackup").textContent = s.backupFile;
+  $("#dConfig").innerHTML = s.configVersionId
+    ? `${esc(s.configChange)} <button type="button" class="link" data-open-config="${esc(s.hostKey)}" data-version="${s.configVersionId}">view in Configs</button>`
+    : "—";
   $("#dStaged").innerHTML = s.stagedFirmware
     ? `<span class="mono">${esc(s.stagedFirmware)}</span> since ${esc(fmtDate(s.stagedAt))}
        <button type="button" class="link" id="forgetStaged" ${state.isRunning ? "disabled" : ""} title="Use this if the image was activated or removed outside this tool">Forget</button>`
     : "—";
 }
 document.addEventListener("click", e => {
+  const oc = e.target.closest("[data-open-config]");
+  if (oc) { showTab("configs"); loadConfigs().then(() => openConfig(oc.dataset.openConfig, Number(oc.dataset.version))); return; }
   if (e.target.id === "forgetStaged" && selectedId != null) post("/api/forget-staged", { ids: [selectedId] });
 });
 
@@ -577,6 +583,112 @@ function putFile(file, overwrite, onProgress) {
   });
 }
 
+// ---------------------------------------------------------------- config archive
+const cfg = { switches: [], key: null, versions: [], to: null, from: null };
+
+async function loadConfigs() {
+  try { cfg.switches = await api("GET", "/api/configs"); renderConfigSwitches(); }
+  catch (e) { toast(e.message, true); }
+}
+setInterval(() => { if ($("#tab-configs").classList.contains("active")) loadConfigs(); }, 10000);
+
+function changeText(v) {
+  if (v.previousId == null) return '<span class="help">first backup</span>';
+  if (v.added + v.removed === 0) return '<span class="help">unchanged</span>';
+  return `<span class="diff-add-text">+${v.added}</span> <span class="diff-del-text">−${v.removed}</span>`;
+}
+
+function renderConfigSwitches() {
+  const q = $("#cfgFilter").value.trim().toLowerCase();
+  const list = cfg.switches.filter(s => !q || [s.name, s.hostname, s.host].some(x => x.toLowerCase().includes(q)));
+  $("#cfgCount").textContent = cfg.switches.length ? `(${cfg.switches.length})` : "";
+  $("#cfgNone").hidden = cfg.switches.length > 0;
+  const html = list.map(s => `
+    <button type="button" class="type-item ${s.switch === cfg.key ? "active" : ""}" data-cfg-switch="${esc(s.switch)}">
+      <span class="type-name">${esc(s.name || s.hostname || s.host)}</span>
+      <span class="type-meta"><span class="mono">${esc(s.host)}</span> · ${s.versions} backup${s.versions === 1 ? "" : "s"}</span>
+      <span class="type-meta">last ${esc(fmtDate(s.lastAt))}: ${changeText({ previousId: s.lastPreviousId, added: s.lastAdded, removed: s.lastRemoved })}</span>
+      ${s.lastChangedAt ? `<span class="type-meta">last change ${esc(fmtDate(s.lastChangedAt))}</span>` : ""}
+    </button>`).join("");
+  const el = $("#cfgSwitches");
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  if (cfg.key && cfg.switches.some(s => s.switch === cfg.key)) refreshVersions();
+}
+$("#cfgFilter").addEventListener("input", renderConfigSwitches);
+$("#cfgSwitches").addEventListener("click", e => {
+  const b = e.target.closest("[data-cfg-switch]");
+  if (b) openConfig(b.dataset.cfgSwitch);
+});
+
+async function openConfig(key, versionId) {
+  cfg.key = key; cfg.to = versionId ?? null; cfg.from = null;
+  $("#cfgSwitches").dataset.html = "";
+  renderConfigSwitches();
+  await refreshVersions(true);
+}
+
+async function refreshVersions(force = false) {
+  const key = cfg.key;
+  const versions = await api("GET", "/api/configs/versions?switch=" + encodeURIComponent(key)).catch(() => null);
+  if (!versions || key !== cfg.key) return;
+  const changed = JSON.stringify(versions.map(v => v.id)) !== JSON.stringify(cfg.versions.map(v => v.id));
+  cfg.versions = versions;
+  if (!changed && !force) return;
+  const s = cfg.switches.find(x => x.switch === key);
+  $("#cfgTitle").textContent = s ? `${s.name || s.hostname || s.host} (${s.host}): ${versions.length} backup${versions.length === 1 ? "" : "s"}` : key;
+  $("#cfgVersions").hidden = false;
+  if (cfg.to == null || !versions.some(v => v.id === cfg.to)) cfg.to = versions[0]?.id ?? null;
+  renderVersionRows();
+  if (cfg.to != null) showDiff();
+}
+
+function renderVersionRows() {
+  $("#cfgVersions tbody").innerHTML = cfg.versions.map(v => `
+    <tr data-cfg-version="${v.id}" class="${v.id === cfg.to ? "selected" : ""}">
+      <td class="small">${esc(fmtDate(v.receivedAt))}</td>
+      <td class="mono small">${esc(v.file)}</td>
+      <td>${changeText(v)}</td>
+      <td class="num small">${esc(fmtBytes(v.size))}</td>
+    </tr>`).join("");
+}
+$("#cfgVersions tbody").addEventListener("click", e => {
+  const tr = e.target.closest("[data-cfg-version]");
+  if (!tr) return;
+  cfg.to = Number(tr.dataset.cfgVersion); cfg.from = null;
+  renderVersionRows();
+  showDiff();
+});
+$("#cfgFrom").addEventListener("change", () => { cfg.from = $("#cfgFrom").value ? Number($("#cfgFrom").value) : null; showDiff(); });
+$("#cfgFull").addEventListener("change", () => showDiff());
+
+async function showDiff() {
+  const to = cfg.to;
+  const v = cfg.versions.find(x => x.id === to);
+  if (!v) return;
+  const q = `to=${to}` + (cfg.from != null ? `&from=${cfg.from}` : "") + ($("#cfgFull").checked ? "&full=true" : "");
+  let d;
+  try { d = await api("GET", "/api/configs/diff?" + q); } catch (e) { toast(e.message, true); return; }
+  if (to !== cfg.to) return;
+  $("#cfgDiffCard").hidden = false;
+  $("#cfgDiffTitle").textContent = `Backup of ${fmtDate(v.receivedAt)}`;
+  const older = cfg.versions.filter(x => x.id !== to);
+  $("#cfgFrom").innerHTML = `<option value="">${v.previousId != null ? "the previous backup" : "nothing (first backup)"}</option>` +
+    older.map(x => `<option value="${x.id}" ${x.id === cfg.from ? "selected" : ""}>${esc(fmtDate(x.receivedAt))}</option>`).join("");
+  $("#cfgDownload").href = `/api/configs/raw/${to}`;
+  $("#cfgDiffNote").innerHTML =
+    (d.from ? `Compared with the backup of ${esc(fmtDate(d.from.receivedAt))}: ` : "Compared with nothing (first backup): ") +
+    `<span class="diff-add-text">${d.added} added</span>, <span class="diff-del-text">${d.removed} removed</span>.` +
+    (d.ignoredLines ? ` ${d.ignoredLines} line(s) matching <span class="mono">${esc(d.ignorePattern)}</span> are ignored.` : "");
+  if (!d.hunks.length) { $("#cfgDiff").innerHTML = `<div class="empty">No differences.</div>`; return; }
+  $("#cfgDiff").innerHTML = `<table class="diff-table">` + d.hunks.map(h =>
+    ($("#cfgFull").checked ? "" : `<tr class="diff-hunk"><td colspan="4">@@ old line ${h.oldStart}, new line ${h.newStart} @@</td></tr>`) +
+    h.lines.map(l => {
+      const cls = l.kind === "Added" ? "diff-add" : l.kind === "Removed" ? "diff-del" : "";
+      const mark = l.kind === "Added" ? "+" : l.kind === "Removed" ? "−" : " ";
+      return `<tr class="${cls}"><td class="ln">${l.old ?? ""}</td><td class="ln">${l.new ?? ""}</td><td class="mk">${mark}</td><td class="tx">${esc(l.text)}</td></tr>`;
+    }).join("")).join("") + `</table>`;
+}
+
 // ---------------------------------------------------------------- switch list
 $("#applyListBtn").addEventListener("click", async () => {
   try {
@@ -667,6 +779,8 @@ const PROFILE = [
   { k: "backupCommands", label: "Backup commands", t: "area" },
   { k: "upgradeCommands", label: "Upgrade commands (full update)", t: "area", hint: "The last command must make the switch reboot." },
   { k: "errorPattern", label: "Error regex", t: "text", mono: true },
+  { k: "configIgnorePattern", label: "Ignore in config diffs (regex)", t: "text", mono: true,
+    hint: "Config lines matching this are left out when backups are compared, e.g. a counter that changes on every save (FortiSwitch: ^#conf_file_ver=)." },
   { k: "confirmResponse", label: "Answer to (y/n) questions", t: "text", mono: true },
   { k: "promptAnswers", label: "Answers to specific prompts", t: "area",
     hint: "One per line: regex => answer, checked before the (y/n) answer above. {enter} sends Enter. E.g. reboot now\\? *\\(y/n\\) => n{enter}" },

@@ -67,6 +67,22 @@ The **Firmware** tab manages the images in the built-in TFTP server's firmware f
 
 Anyone who can log in to the web UI can manage firmware: there is a single UI password, no separate administrator role.
 
+## Configuration archive and diffs
+Every configuration backup the built-in TFTP server receives during a run is also stored in one place, the config archive
+(`configs.db` in the data folder), as a new version of that switch (identified by its address). The backup file itself stays in the
+backup folder as before. Each new version is compared with the switch's previous one straight away:
+- the Run table shows **config +3 −1** next to the switch when its configuration changed, and its details say
+  "+3 −1", "unchanged" or "first backup", with a link to the diff; the log lists it too;
+- the **Configs** tab lists every switch with backups (searchable), its history with the changes per backup, and a colored diff
+  of any backup against the previous one, or against any older one. **Whole config** shows the full file with the changes marked,
+  and **Download** saves that version.
+- **Ignore in config diffs** (Switch types → Advanced) leaves out lines that change on every save, so they don't show up as changes.
+  FortiSwitch ignores `^#conf_file_ver=` by default (after "Restore default commands and patterns" on an existing installation).
+
+For a backup-only run, untick Upgrade, Pre-cmds and Post-cmds on the Run tab and keep Backup ticked.
+The archive needs the built-in TFTP server (with an external TFTP server the files never reach this program).
+Configurations contain secrets such as password hashes and SNMP communities: protect the data folder, and its backups, accordingly.
+
 ## Selected switches
 Tick switches in the Run table (shift-click ticks a range, the header box ticks all). While any are ticked:
 - **Start N selected** runs only the ticked switches that are pending.
@@ -226,4 +242,5 @@ Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
   - The same keys sign the login cookie, so restarting the server no longer logs browsers out (once, after upgrading, everyone logs in again).
   Settings from versions before switch types existed are carried over to the built-in types automatically.
 - **Staged firmware:** the `staged` table in `settings.db` (switch address, firmware file, time).
+- **Configuration archive:** `configs.db` next to `settings.db` (every received backup, per switch).
 - **Run output:** each run writes the full SSH transcript per switch and a `summary.csv` to the log folder.

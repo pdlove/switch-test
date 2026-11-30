@@ -38,6 +38,8 @@ public sealed class SwitchEntry
     private string _type = "", _stagedFirmware = "";
     private int _port;
     private DateTime? _stagedAt;
+    private string _configChange = "";
+    private long? _configVersionId;
     private SwitchStatus _status = SwitchStatus.Pending;
     private Stage _stage = Stage.None;
     private bool _sshConnected;
@@ -53,6 +55,9 @@ public sealed class SwitchEntry
     /// <summary>Firmware file installed by a "stage only" run and not yet activated (kept across resets and restarts).</summary>
     public string StagedFirmware { get => _stagedFirmware; set => Set(ref _stagedFirmware, value); }
     public DateTime? StagedAt { get => _stagedAt; set => Set(ref _stagedAt, value); }
+    /// <summary>This run's backup compared with the previous one in the config archive: "+3 −1", "unchanged" or "first backup".</summary>
+    public string ConfigChange { get => _configChange; set => Set(ref _configChange, value); }
+    public long? ConfigVersionId { get => _configVersionId; set => Set(ref _configVersionId, value); }
     /// <summary>Hostname reported by the switch, read on first connection (kept across resets).</summary>
     public string Hostname { get => _hostname; set => Set(ref _hostname, value); }
     public SwitchStatus Status { get => _status; set => Set(ref _status, value); }
@@ -117,7 +122,8 @@ public sealed class SwitchEntry
         Status = SwitchStatus.Pending;
         Stage = Stage.None;
         Message = VersionBefore = VersionAfter = Model = "";
-        SshServerVersion = SshHostKey = BackupFile = FirmwareUsed = "";
+        SshServerVersion = SshHostKey = BackupFile = FirmwareUsed = ConfigChange = "";
+        ConfigVersionId = null;
         SshConnected = false;
         Progress = null;
         TransferBytes = 0;

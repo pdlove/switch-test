@@ -13,6 +13,7 @@
     <button data-tab="run" class="active">Run</button>
     <button data-tab="list">Switch list</button>
     <button data-tab="firmware">Firmware</button>
+    <button data-tab="configs">Configs</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="types">Switch types</button>
   </nav>
@@ -100,6 +101,7 @@
             <dt>Firmware file</dt><dd id="dFirmware" class="mono small"></dd>
             <dt>Staged</dt><dd id="dStaged" class="small"></dd>
             <dt>Backup file</dt><dd id="dBackup" class="mono small"></dd>
+            <dt>Config</dt><dd id="dConfig" class="small"></dd>
           </dl>
           <div class="log-head">
             <strong>SSH session</strong>
@@ -153,6 +155,37 @@
       <b>Target version:</b> the version this image installs, as the switch reports it (part of it is enough, e.g. 2.0.2.8 or v7.4.3).
       Switches that get the file skip the update if they already run it (when that option is on) and must report it after the reboot.
       Without one, the switch type's target version is used. Replacing or deleting a file clears its version.</p>
+  </section>
+
+  <!-- ================= CONFIGS ================= -->
+  <section id="tab-configs" class="tab">
+    <div class="configs-layout">
+      <div class="card cfg-nav">
+        <div class="card-title">Switches <span id="cfgCount" class="help small"></span></div>
+        <input type="search" id="cfgFilter" placeholder="Filter by name or address" style="width:100%;margin-bottom:8px">
+        <div id="cfgSwitches" class="cfg-switches"></div>
+        <div id="cfgNone" class="empty" hidden>No backups yet. Every backup the built-in TFTP server receives during a run is stored here.</div>
+      </div>
+      <div class="cfg-main">
+        <div class="card">
+          <div class="card-title" id="cfgTitle">Select a switch</div>
+          <table class="grid compact" id="cfgVersions" hidden>
+            <thead><tr><th>Received</th><th>File</th><th>Changes</th><th class="num">Size</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="card" id="cfgDiffCard" hidden>
+          <div class="diff-head">
+            <strong id="cfgDiffTitle"></strong>
+            <label class="inline">compared with <select id="cfgFrom"></select></label>
+            <label class="inline"><input type="checkbox" id="cfgFull"> Whole config</label>
+            <a class="button" id="cfgDownload" download>Download this version</a>
+          </div>
+          <div id="cfgDiffNote" class="help small"></div>
+          <div id="cfgDiff" class="diff"></div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- ================= SETTINGS ================= -->
