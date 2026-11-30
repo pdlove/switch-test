@@ -142,13 +142,17 @@
     <div id="fwMissing" class="mode-note warn" hidden></div>
     <div class="card table-card">
       <table class="grid" id="fwTable">
-        <thead><tr><th>File</th><th class="num">Size</th><th>Modified</th><th>Used by</th><th></th></tr></thead>
+        <thead><tr><th>File</th><th title="The version this image installs: switches that get it are checked against it">Target version</th>
+          <th class="num">Size</th><th>Modified</th><th>Used by</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
       <div id="fwEmpty" class="empty" hidden>No firmware files yet. Upload one, or copy files into the folder above.</div>
     </div>
     <p class="help small">Files are served by the built-in TFTP server under their name. A file can't be deleted, renamed or replaced while a switch
-      is downloading it or while a run still needs it. Compare the checksums with the ones the vendor publishes for the image.</p>
+      is downloading it or while a run still needs it. Compare the checksums with the ones the vendor publishes for the image.<br>
+      <b>Target version:</b> the version this image installs, as the switch reports it (part of it is enough, e.g. 2.0.2.8 or v7.4.3).
+      Switches that get the file skip the update if they already run it (when that option is on) and must report it after the reboot.
+      Without one, the switch type's target version is used. Replacing or deleting a file clears its version.</p>
   </section>
 
   <!-- ================= SETTINGS ================= -->

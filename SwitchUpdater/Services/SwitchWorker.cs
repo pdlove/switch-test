@@ -13,7 +13,9 @@ namespace SwitchUpdater.Services;
 /// With <see cref="UpgradeMode.StageOnly"/> the firmware is only downloaded and installed (no pre/post commands, no reboot);
 /// <see cref="UpgradeMode.ActivateStaged"/> then reboots into it instead of downloading again.
 /// </summary>
-public sealed class SwitchWorker(AppSettings settings, string runLogFolder, TftpServer? tftp)
+/// <param name="firmwareVersions">Version each firmware file installs (Firmware tab); the switch's target version.</param>
+public sealed class SwitchWorker(AppSettings settings, string runLogFolder, TftpServer? tftp,
+    IReadOnlyDictionary<string, string>? firmwareVersions = null)
 {
     private sealed class StepFailed(string message) : Exception(message);
 
@@ -100,7 +102,11 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             e.Info($"Current version: {(before.Length > 0 ? before : "(not found)")}");
 
             var firmware = vars["firmware"];
-            var target = profile.TargetVersion.Trim();
+            // Target: the version set for this firmware file on the Firmware tab, else the type's target version.
+            var fileVersion = firmwareVersions?.GetValueOrDefault(TftpExpectation.Normalize(firmware));
+            var target = (fileVersion ?? profile.TargetVersion).Trim();
+            if (target.Length > 0)
+                e.Info($"Target version: {target} ({(fileVersion is not null ? $"set for {firmware} on the Firmware tab" : $"{profile.Name} target version")})");
             bool alreadyOnTarget = target.Length > 0 && before.Contains(target, StringComparison.OrdinalIgnoreCase);
             bool skipUpdate = settings.DoUpgrade && settings.SkipIfOnTargetVersion && alreadyOnTarget;
             bool isStaged = firmware.Length > 0 && string.Equals(e.StagedFirmware, firmware, StringComparison.OrdinalIgnoreCase);

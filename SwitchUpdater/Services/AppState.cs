@@ -23,6 +23,8 @@ public sealed class AppState
     public int ListVersion { get; private set; }
 
     private readonly PasswordVault _vault;
+    /// <summary>Version each firmware file installs (Firmware tab), by path relative to the TFTP folder.</summary>
+    private readonly Dictionary<string, string> _fwVersions = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _saved = new(StringComparer.OrdinalIgnoreCase);
 
     public AppState(TftpServer tftp, PasswordVault vault, ILogger<AppState> log)
@@ -32,6 +34,8 @@ public sealed class AppState
         _log = log;
         Settings = AppSettings.Load();
         _saved.UnionWith(_vault.LoadInto(Settings.Types));
+        try { foreach (var (f, v) in new SettingsStore(AppSettings.DatabasePath).LoadFirmwareVersions()) _fwVersions[f] = v; }
+        catch (Exception ex) { _log.LogError(ex, "Could not read firmware versions"); }
         ApplyList(Settings.SwitchListText);
         _tftp.Configure(Settings);
     }
@@ -232,6 +236,39 @@ public sealed class AppState
         return null;
     }
 
+    /// <summary>The version a firmware file installs, as set on the Firmware tab (null if not set).</summary>
+    public string? FirmwareVersion(string file)
+    {
+        lock (_fwVersions) return _fwVersions.GetValueOrDefault(Tftp.TftpExpectation.Normalize(file.Trim()));
+    }
+
+    /// <summary>Sets (or with null/empty, clears) the version a firmware file installs: the target version of every switch that gets it.</summary>
+    public string? SetFirmwareVersion(string file, string? version)
+    {
+        file = Tftp.TftpExpectation.Normalize(file.Trim());
+        version = version?.Trim();
+        if (version is { Length: > 64 } || version?.Any(char.IsControl) == true) return "The version must be up to 64 characters on one line";
+        if (FirmwareNeededByRun(file) is { } sw) return $"'{file}' is needed by {sw} in the current run";
+        try { new SettingsStore(AppSettings.DatabasePath).SetFirmwareVersion(file, version); }
+        catch (Exception ex) { return $"Could not save: {ex.Message}"; }
+        lock (_fwVersions)
+        {
+            if (string.IsNullOrEmpty(version)) _fwVersions.Remove(file);
+            else _fwVersions[file] = version;
+        }
+        ChangeTracker.Bump();
+        return null;
+    }
+
+    /// <summary>Keeps a file's version when it is renamed; forgets it when the file is deleted or replaced (new == null).</summary>
+    public void MoveFirmwareVersion(string oldFile, string? newFile)
+    {
+        var v = FirmwareVersion(oldFile);
+        if (v is null) return;
+        SetFirmwareVersion(oldFile, null);
+        if (newFile is not null) SetFirmwareVersion(newFile, v);
+    }
+
     /// <summary>After a rename: types whose default firmware was the old name now use the new one. Returns their names.</summary>
     public List<string> RenameFirmwareDefaults(string oldRel, string newRel)
     {
@@ -288,7 +325,9 @@ public sealed class AppState
         _stopNewCts = new CancellationTokenSource();
         IsRunning = true;
         LastError = "";
-        var runner = new UpdateRunner(Settings, _tftp, script);
+        Dictionary<string, string> versions;
+        lock (_fwVersions) versions = new(_fwVersions, StringComparer.OrdinalIgnoreCase); // fixed for the whole run
+        var runner = new UpdateRunner(Settings, _tftp, script, versions);
         LastRunFolder = runner.RunLogFolder;
         ChangeTracker.Bump();
 

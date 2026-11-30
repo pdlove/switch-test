@@ -16,6 +16,7 @@ public static class Api
     public record Credential(string Type, string? Username, string Password, bool Remember = false);
     public record TypeRequest(string Type);
     public record RenameRequest(string Path, string NewName);
+    public record VersionRequest(string Path, string? Version);
     /// <summary><see cref="Ids"/> null = all switches; otherwise only the selected ones.</summary>
     public record StartRequest(List<Credential>? Credentials, List<int>? Ids);
     public record IdsRequest(List<int>? Ids);
@@ -240,7 +241,15 @@ public static class Api
                 root = fw.Root,
                 freeBytes = fw.FreeBytes(),
                 tftpEnabled = tftp.Enabled,
-                files = files.Select(f => new { f.Path, f.Size, f.Modified, f.Downloading, usedBy = UsedBy(f.Path) }),
+                files = files.Select(f => new
+                {
+                    f.Path, f.Size, f.Modified, f.Downloading, usedBy = UsedBy(f.Path),
+                    version = st.FirmwareVersion(f.Path),
+                    // When no version is set: what a type that uses the file as its default falls back to.
+                    fallback = refs.Where(r => r.Type is { TargetVersion.Length: > 0 } && string.Equals(r.File, f.Path, StringComparison.OrdinalIgnoreCase))
+                        .Select(r => $"{r.Type!.TargetVersion} ({r.Type.Name} target version)").FirstOrDefault(),
+                    suggested = System.Text.RegularExpressions.Regex.Match(System.IO.Path.GetFileName(f.Path), @"\d+\.\d+(?:\.\d+)+") is { Success: true } m ? m.Value : null,
+                }),
                 missing = refs.Select(r => r.File).Distinct(StringComparer.OrdinalIgnoreCase).Where(f => !existing.Contains(f))
                     .Select(f => new { file = f, usedBy = UsedBy(f) }),
             }, Json);
@@ -253,6 +262,7 @@ public static class Api
                 if (overwrite == true && st.FirmwareNeededByRun(name) is { } sw)
                     throw new FirmwareStore.FirmwareException($"'{name}' is needed by {sw} in the current run", StatusCodes.Status409Conflict);
                 var f = await fw.UploadAsync(name, ctx.Request.Body, ctx.Request.ContentLength, overwrite == true, ctx.RequestAborted);
+                st.MoveFirmwareVersion(name, null); // new contents: the old version no longer applies
                 ChangeTracker.Bump();
                 return Results.Json(f, Json);
             }))
@@ -263,6 +273,7 @@ public static class Api
             if (st.FirmwareNeededByRun(path) is { } sw)
                 throw new FirmwareStore.FirmwareException($"'{path}' is needed by {sw} in the current run", StatusCodes.Status409Conflict);
             fw.Delete(path);
+            st.MoveFirmwareVersion(path, null);
             ChangeTracker.Bump();
             return Task.FromResult(Results.Ok());
         }));
@@ -273,8 +284,17 @@ public static class Api
                 throw new FirmwareStore.FirmwareException($"'{req.Path}' is needed by {sw} in the current run", StatusCodes.Status409Conflict);
             var newPath = fw.Rename(req.Path, req.NewName.Trim());
             var types = st.RenameFirmwareDefaults(TftpExpectation.Normalize(req.Path), newPath);
+            st.MoveFirmwareVersion(req.Path, newPath);
             ChangeTracker.Bump();
             return Task.FromResult(Results.Json(new { path = newPath, updatedTypes = types }, Json));
+        }));
+
+        api.MapPut("/firmware/version", (VersionRequest req, FirmwareStore fw, AppState st) => FirmwareCall(() =>
+        {
+            fw.Resolve(req.Path); // must be an existing file in the firmware folder
+            return Task.FromResult(st.SetFirmwareVersion(req.Path, req.Version) is { } err
+                ? Results.BadRequest(new { error = err })
+                : Results.Ok());
         }));
 
         api.MapGet("/firmware/checksum", (string path, FirmwareStore fw, CancellationToken ct) =>

@@ -11,7 +11,8 @@ public sealed record ScriptJob(string Commands, bool WaitForReboot);
 /// Schedules switches so that at most N subnets are worked on at once and
 /// never more than one switch per subnet at the same time.
 /// </summary>
-public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJob? script = null)
+public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJob? script = null,
+    IReadOnlyDictionary<string, string>? firmwareVersions = null)
 {
     public string RunLogFolder { get; } = Path.Combine(settings.LogFolder,
         DateTime.Now.ToString("yyyy-MM-dd_HHmmss") + (script is null ? "" : "_script"));
@@ -20,7 +21,7 @@ public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJ
     /// <param name="stopNew">Lets running switches finish but starts no new ones.</param>
     public async Task RunAsync(IReadOnlyList<SwitchEntry> entries, CancellationToken abort, CancellationToken stopNew)
     {
-        var worker = new SwitchWorker(settings, RunLogFolder, tftp);
+        var worker = new SwitchWorker(settings, RunLogFolder, tftp, firmwareVersions);
         var groups = entries
             .Where(e => e.Status == SwitchStatus.Pending)
             .GroupBy(e => e.Subnet, StringComparer.OrdinalIgnoreCase)

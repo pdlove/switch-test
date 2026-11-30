@@ -53,6 +53,11 @@ The **Firmware** tab manages the images in the built-in TFTP server's firmware f
   It is refused if the disk doesn't have room for it.
 - **Used by** shows which switch types use a file as their default and which switches in the list name it. Images the settings or the
   list refer to but that are missing from the folder are listed above the table.
+- **Target version:** the version the image installs, as the switch reports it (part of it is enough, e.g. `2.0.2.8` or `v7.4.3`).
+  Every switch that gets the file, whether as its type's default or named in the switch list, is checked against it:
+  it is skipped if it already runs that version (when "Skip switches already on the target version" is on), and after the reboot
+  it must report it. **use …** fills it in from a version in the file name. Enter saves, an empty value clears it.
+  Files without one fall back to the switch type's target version. Renaming a file keeps its version; replacing or deleting it clears it.
 - **Checksums** calculates MD5 and SHA-256, to compare with the values the vendor publishes for the image.
 - **Default for…** makes a file a switch type's default firmware.
 - **Rename…** keeps types that used the old name pointing at the file (switch-list entries that name it must be edited by hand).

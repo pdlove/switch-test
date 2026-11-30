@@ -257,3 +257,7 @@ a.button { text-decoration: none; }
 .fw-actions select { font-size: 13px; padding: 5px 6px; }
 .sums { color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
 label.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+.fw-version { min-width: 190px; }
+.fw-version input { width: 150px; font-size: 13px; padding: 4px 6px; }
+.fw-version .link { font-size: 12px; color: var(--accent); }

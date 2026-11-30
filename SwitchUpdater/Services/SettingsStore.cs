@@ -39,6 +39,10 @@ public sealed class SettingsStore(string path)
                 value   TEXT,
                 PRIMARY KEY (section, key)
             );
+            CREATE TABLE IF NOT EXISTS firmware_versions (
+                file    TEXT PRIMARY KEY COLLATE NOCASE,
+                version TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS staged (
                 host      TEXT PRIMARY KEY,
                 firmware  TEXT NOT NULL,
@@ -155,6 +159,32 @@ public sealed class SettingsStore(string path)
         cmd.Parameters.AddWithValue("$s", General);
         cmd.Parameters.AddWithValue("$k", key);
         cmd.Parameters.AddWithValue("$v", value);
+        cmd.ExecuteNonQuery();
+    }
+
+    // ---------------- firmware versions (Firmware tab) ----------------
+
+    public Dictionary<string, string> LoadFirmwareVersions()
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT file, version FROM firmware_versions";
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) result[r.GetString(0)] = r.GetString(1);
+        return result;
+    }
+
+    /// <summary>Sets (or with null/empty, removes) the version a firmware file installs.</summary>
+    public void SetFirmwareVersion(string file, string? version)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = string.IsNullOrEmpty(version)
+            ? "DELETE FROM firmware_versions WHERE file = $f"
+            : "INSERT OR REPLACE INTO firmware_versions (file, version) VALUES ($f, $v)";
+        cmd.Parameters.AddWithValue("$f", file);
+        if (!string.IsNullOrEmpty(version)) cmd.Parameters.AddWithValue("$v", version);
         cmd.ExecuteNonQuery();
     }
 

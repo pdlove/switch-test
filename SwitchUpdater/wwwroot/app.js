@@ -438,6 +438,11 @@ function renderFirmware() {
     <tr data-path="${esc(f.path)}">
       <td class="mono small">${esc(f.path)}${f.downloading ? ' <span class="tag ok">downloading</span>' : ""}
         <div class="sums mono small" data-sums></div></td>
+      <td class="fw-version">
+        <input type="text" class="mono" data-fw-version value="${esc(f.version ?? "")}" maxlength="64"
+          placeholder="${esc(f.fallback ?? "not set")}" title="Enter to save; empty to clear">
+        ${!f.version && f.suggested ? `<button type="button" class="link" data-fw="use" data-v="${esc(f.suggested)}" title="Taken from the file name">use ${esc(f.suggested)}</button>` : ""}
+      </td>
       <td class="num">${esc(fmtBytes(f.size))}</td>
       <td class="small">${esc(fmtDate(f.modified))}</td>
       <td class="small">${f.usedBy.length ? esc(f.usedBy.join("; ")) : '<span class="help">not used</span>'}</td>
@@ -449,6 +454,7 @@ function renderFirmware() {
       </td>
     </tr>`).join("");
   const tbody = $("#fwTable tbody");
+  if (tbody.contains(document.activeElement) && document.activeElement.matches("input")) return; // don't disturb typing
   if (tbody.dataset.html !== rows) {
     // keep checksums that were already shown
     const sums = Object.fromEntries($$("tr[data-path]", tbody).map(tr => [tr.dataset.path, $("[data-sums]", tr).innerHTML]));
@@ -469,6 +475,8 @@ $("#fwTable").addEventListener("click", async e => {
       const s = await api("GET", "/api/firmware/checksum?path=" + encodeURIComponent(path));
       $("[data-sums]", b.closest("tr")).innerHTML = `MD5 ${esc(s.md5)}<br>SHA-256 ${esc(s.sha256)}`;
       b.textContent = "Checksums"; b.disabled = false;
+    } else if (b.dataset.fw === "use") {
+      await saveFirmwareVersion(path, b.dataset.v);
     } else if (b.dataset.fw === "rename") {
       const name = prompt(`New name for ${path}:`, path.split("/").pop());
       if (!name || name === path.split("/").pop()) return;
@@ -487,6 +495,27 @@ $("#fwTable").addEventListener("click", async e => {
     toast(err.message, true);
     if (b.dataset.fw === "sum") { b.textContent = "Checksums"; b.disabled = false; }
   }
+});
+
+async function saveFirmwareVersion(path, version) {
+  try {
+    await api("PUT", "/api/firmware/version", { path, version });
+    toast(version ? `Target version of ${path}: ${version}` : `Target version of ${path} cleared`);
+  } catch (err) { toast(err.message, true); }
+  await loadFirmware();
+}
+$("#fwTable").addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.matches("[data-fw-version]")) e.target.blur();
+  if (e.key === "Escape" && e.target.matches("[data-fw-version]")) {
+    e.target.value = fw.files.find(f => f.path === e.target.closest("tr").dataset.path)?.version ?? "";
+    e.target.blur();
+  }
+});
+$("#fwTable").addEventListener("focusout", e => {
+  if (!e.target.matches("[data-fw-version]")) return;
+  const path = e.target.closest("tr").dataset.path;
+  const v = e.target.value.trim();
+  if (v !== (fw.files.find(f => f.path === path)?.version ?? "")) saveFirmwareVersion(path, v);
 });
 
 $("#fwTable").addEventListener("change", async e => {
@@ -613,8 +642,8 @@ const PROFILE = [
   { k: "port", label: "SSH port", t: "int" },
   { k: "firmwareFile", label: "Firmware file (default)", t: "text", list: "firmwareFiles", mono: true,
     hint: "File in the TFTP firmware folder. Can be overridden per switch in the list." },
-  { k: "targetVersion", label: "Target version", t: "text", mono: true, ph: "optional, e.g. v7.4.3 or 3.3.0.16",
-    hint: "Checked before the pre-update commands (skip) and after the reboot (verify)." },
+  { k: "targetVersion", label: "Target version (fallback)", t: "text", mono: true, ph: "optional, e.g. v7.4.3 or 3.3.0.16",
+    hint: "Prefer setting the version on the Firmware tab, per image; this is used only for images without one. Checked before the pre-update commands (skip) and after the reboot (verify)." },
   { k: "backupFileName", label: "Backup file name", t: "text", mono: true },
   { h: "Recognising the switch" },
   { k: "identifyCommand", label: "Identify command", t: "text", mono: true },
