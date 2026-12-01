@@ -15,7 +15,8 @@ namespace SwitchUpdater.Services;
 /// </summary>
 /// <param name="firmwareVersions">Version each firmware file installs (Firmware tab); the switch's target version.</param>
 public sealed class SwitchWorker(AppSettings settings, string runLogFolder, TftpServer? tftp,
-    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null, ConfigTemplates? templates = null)
+    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null, ConfigTemplates? templates = null,
+    NeighborTables? tables = null)
 {
     private sealed class StepFailed(string message) : Exception(message);
 
@@ -147,6 +148,17 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 var (w, received) = await CheckBackupReceivedAsync(e, expectation, vars["backupfile"], ct);
                 if (w is not null) warnings.Add(w);
                 if (received?.SavedPath is { } saved) ArchiveConfig(e, profile, saved);
+            }
+
+            // --- LLDP neighbor, ARP and MAC tables ---
+            if (settings.DoTables)
+            {
+                if (profile.CanCollectTables)
+                {
+                    e.EnterStage(Stage.CollectingTables);
+                    if (await CollectTablesAsync(s, e, profile, cmdTimeout, ct) is { } w) warnings.Add(w);
+                }
+                else e.Info($"{profile.Name} has no table commands (Switch types → Tables); not collecting tables");
             }
 
             // --- Pre-update commands (with staging: in the activate run, right before the reboot) ---
@@ -764,6 +776,73 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         var m = Regex.Match(output, profile.VersionPattern);
         if (!m.Success) return "";
         return (m.Groups.Count > 1 ? m.Groups[1].Value : m.Value).Trim();
+    }
+
+    /// <summary>
+    /// Runs the type's table commands (ifIndex, LLDP, ARP, MAC), parses them into net-loom's records and stores them.
+    /// A command or regex that fails only costs its table; returns a warning then (null when all went well).
+    /// </summary>
+    private async Task<string?> CollectTablesAsync(SshSession s, SwitchEntry e, TypeProfile p, TimeSpan timeout, CancellationToken ct)
+    {
+        var observed = DateTimeOffset.UtcNow;
+        var raw = new List<NeighborTables.RawOutput>();
+        var problems = new List<string>();
+
+        async Task<string?> RunAsync(string table, string command, string pattern)
+        {
+            if (command.Trim().Length == 0 || pattern.Trim().Length == 0) return null;
+            try
+            {
+                var output = await s.RunAsync(command.Trim(), timeout, ct);
+                raw.Add(new NeighborTables.RawOutput(table, command.Trim(), output));
+                return output;
+            }
+            catch (TimeoutException ex)
+            {
+                problems.Add($"{table}: {ex.Message}");
+                return null;
+            }
+        }
+        List<T> Parse<T>(string table, string? output, Func<string, List<T>> parse)
+        {
+            if (output is null) return [];
+            try
+            {
+                var rows = parse(output);
+                // No rows: an error message from the switch (unknown command …), or just an empty table.
+                if (rows.Count == 0 && FindError(output, p) is { } err) problems.Add($"{table}: {err}");
+                return rows;
+            }
+            catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException)
+            {
+                problems.Add($"{table} regex: {ex.Message}");
+                return [];
+            }
+        }
+
+        var ifOut = await RunAsync("ifindex", p.IfIndexCommand, p.IfIndexPattern);
+        var ifIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (port, idx) in Parse("ifIndex", ifOut, o => TableParser.ParseIfIndexes(o, p.IfIndexPattern).ToList()))
+            ifIndexes.TryAdd(port, idx);
+        var lldp = Parse("LLDP", await RunAsync("lldp", p.LldpCommand, p.LldpPattern),
+            o => TableParser.ParseLldp(o, p.LldpPattern, p.LldpSeparator, ifIndexes, observed));
+        var arp = Parse("ARP", await RunAsync("arp", p.ArpCommand, p.ArpPattern), o => TableParser.ParseArp(o, p.ArpPattern, ifIndexes, observed));
+        var mac = Parse("MAC table", await RunAsync("mac", p.MacTableCommand, p.MacTablePattern),
+            o => TableParser.ParseMacTable(o, p.MacTablePattern, ifIndexes));
+
+        e.Info($"Tables: {lldp.Count} LLDP neighbor(s), {arp.Count} ARP entr{(arp.Count == 1 ? "y" : "ies")}, {mac.Count} MAC table entr{(mac.Count == 1 ? "y" : "ies")}" +
+               (ifOut is not null ? $", {ifIndexes.Count} port ifIndex(es)" : ""));
+        foreach (var pr in problems) e.Info($"Tables: {pr}");
+        try
+        {
+            tables?.Save(new NeighborTables.Snapshot(0, e.HostKey, e.Name, e.Hostname, e.HostText, p.Key, e.Model, DateTime.UtcNow,
+                string.Join("; ", problems), [.. lldp, .. TableParser.MacConnections(mac, observed)], arp, mac, ifIndexes, raw));
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException)
+        {
+            problems.Add($"could not store them: {ex.Message}");
+        }
+        return problems.Count > 0 ? "Tables: " + string.Join("; ", problems) : null;
     }
 
     /// <summary>Runs each command; returns a description of the first error, or null if all were fine.</summary>

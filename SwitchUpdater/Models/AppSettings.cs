@@ -28,6 +28,8 @@ public sealed class AppSettings
     public bool DoPreCommands { get; set; } = true;
     public bool DoUpgrade { get; set; } = true;
     public bool DoPostCommands { get; set; } = true;
+    /// <summary>Collect the LLDP neighbor, ARP and MAC tables (types with table commands), right after the backup.</summary>
+    public bool DoTables { get; set; }
     public bool SkipIfOnTargetVersion { get; set; } = true;
     /// <summary>Full update, stage only (no reboot), or activate what was staged.</summary>
     public UpgradeMode UpgradeMode { get; set; } = UpgradeMode.Full;

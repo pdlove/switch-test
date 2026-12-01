@@ -175,6 +175,44 @@ All built-in types can stage:
 These commands come from the vendors' CLI references and were checked against simulated switches, not real ones:
 try a stage and an activate on one switch of each kind before a wide rollout.
 
+## LLDP neighbors, ARP and MAC tables (net-loom compatible)
+
+Tick **Tables** on the Run tab: each switch's LLDP neighbor table, ARP table and MAC address table are collected right
+after the backup (with Backup and Upgrade off, a run only collects tables). The **Tables** tab shows each switch's newest
+collection (the last 20 are kept; pick an older one under "collected"), with a filter, the MAC table's IPs from the ARP
+table, and the raw command output for checking the regexes. A failing command or regex only costs that table (Warning).
+
+The records are net-loom's, so the data can go straight into net-loom:
+
+| SwitchUpdater | net-loom (source of the shape) |
+|---|---|
+| LLDP neighbors, learned MACs | `NetSeenConnection` (`DetectionType` `Lldp` / `Mac`), NetLoom.Common/ScanContracts.cs |
+| ARP entries | `NetSeenArp`, NetLoom.Common/ScanContracts.cs |
+| MAC table entries | `MacTableEntry`, NetLoom.SwitchModules/Modules/InventoryModuleContracts.cs |
+
+- Values follow net-loom's switch modules: MAC addresses lower-case `aa:bb:cc:dd:ee:ff`; MAC entry status `learned`
+  (dynamic) or `static`; learned MACs on ports with a known ifIndex are also `Mac` connection observations.
+- **Export for net-loom** (one switch, or all): JSON whose `devices[].inventory` deserializes as net-loom's
+  `InventoryResult` (camelCase, enums as strings, as net-loom's API). Extra fields (`localPortName`, `portName`,
+  `vlanId`, `remotePortDescription`) are ignored by net-loom.
+- SwitchUpdater has no locations or networks: every switch is in net-loom's **Default** location and **Default** network
+  (0.0.0.0/0), stated in the export.
+- **Commands** (Switch types → **Tables**): per table a command and a regex with named groups; every match is a row.
+  - ifIndex (optional): `port`, `index`. Without `index`, ports are numbered in order (as net-loom does for FortiSwitch).
+  - LLDP: `port` (local), `chassis`, `portid`, `portdesc`, `sysname`, `mgmtip`; optional block separator for
+    multi-line output (FortiSwitch).
+  - ARP: `ip`, `mac`, `port`, `vlan`. MAC table: `mac`, `vlan`, `port`, `flags`.
+- **Built-in:**
+  - **FortiSwitch:** net-loom's commands and formats (`diagnose switch physical-ports summary`,
+    `get switch lldp neighbors-detail`, `get system arp`, `diag switch mac-address list`).
+  - **CBS220:** net-loom's commands and formats (`show snmp mib ifmib ifindex`, `show lldp neighbor`, `show arp`), plus
+    `show mac address-table`; LLDP, ARP and MAC table checked against a real CBS220's output.
+  - **CBS250/350:** from Cisco's documented formats (net-loom has no parser for them yet), not checked against a real switch.
+  - Check a new type with one switch and the Command output view.
+- Long tables that page (`--More--`) are read to the end; the `--More--` is left out of the output.
+- Stored in `tables.db` (tables `Collections`, `ArpEntries`, `ConnectionObservations`, `MacTableEntries`, `IfIndexes`,
+  `RawOutputs`), with the record properties as column names.
+
 ## Switch types
 Everything vendor-specific is on the **Switch types** tab. Each type has three subtabs:
 **General** (name, login, firmware, how to recognise the switch, and Test on a switch), **Commands** (pre/post-update, staging,
@@ -289,5 +327,6 @@ Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
   Settings from versions before switch types existed are carried over to the built-in types automatically.
 - **Staged firmware:** the `staged` table in `settings.db` (switch address, firmware file, time).
 - **Configuration archive:** `configs.db` next to `settings.db` (every received backup, per switch).
+- **Tables:** `tables.db` next to `settings.db` (LLDP/ARP/MAC collections, the newest 20 per switch).
 - **Switch information:** the `switch_state` table in `settings.db` (per address: hostname, model, type, version, last activity).
 - **Run output:** each run writes the full SSH transcript per switch and a `summary.csv` to the log folder.

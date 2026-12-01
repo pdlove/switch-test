@@ -58,6 +58,16 @@
   "afterPasswordChangeCommands": [
     "copy running-config startup-config"
   ],
+  // LLDP neighbor, ARP and MAC tables, in net-loom's records (see README). CBS220: commands and formats from net-loom's CiscoCbsSwitchModule (LLDP, ARP, ifIndex), checked against a real CBS220's output, as is the MAC table (VID | MAC Address | Type | Ports).
+  "ifIndexCommand": "show snmp mib ifmib ifindex",
+  "ifIndexPattern": "(?im)^(?<port>\\S.*?):\\s*Ifindex\\s*=\\s*(?<index>\\d+)\\s*$",
+  "lldpCommand": "show lldp neighbor",
+  "lldpSeparator": "",
+  "lldpPattern": "(?i)^\\s*(?<port>(?:gi|te|fa)\\d+)\\s*\\|\\s*(?<chassis>[^|]+?)\\s*\\|\\s*(?<portid>[^|]+?)\\s*\\|\\s*(?<sysname>[^|]*?)\\s*\\|",
+  "arpCommand": "show arp",
+  "arpPattern": "^\\s*(?<ip>\\d+\\.\\d+\\.\\d+\\.\\d+)\\s+(?:dev\\s+(?<port>\\S+)\\s+)?lladdr\\s+(?<mac>[0-9A-Fa-f:]{17})",
+  "macTableCommand": "show mac address-table",
+  "macTablePattern": "(?i)^\\s*(?<vlan>\\d+)\\s*\\|?\\s*(?<mac>[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}\\.[0-9a-f]{4}\\.[0-9a-f]{4})\\s*\\|?\\s*(?:(?<port>[a-z][\\w/.-]*|\\d+)\\s*\\|?\\s*(?<flags>dynamic|static|self|management|secure|learned|permanent)\\b|(?<flags>dynamic|static|self|management|secure|learned|permanent)\\s*\\|?\\s*(?<port>[a-z][\\w/.-]*|\\d+))",
   "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror\\b|unrecognized|incomplete command|invalid)",
   "confirmResponse": "y",

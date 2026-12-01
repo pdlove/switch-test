@@ -228,6 +228,7 @@ public static class Api
         api.MapGet("/tftp/files", (TftpServer tftp) => Results.Json(tftp.ListFiles(), Json));
         MapFirmware(api);
         MapConfigs(api);
+        MapTables(api);
     }
 
     // ---------------- firmware files (the built-in TFTP server's folder) ----------------
@@ -436,6 +437,70 @@ public static class Api
                 ? Results.File(System.Text.Encoding.UTF8.GetBytes(v.Content), "text/plain; charset=utf-8", v.Version.File)
                 : Results.NotFound());
     }
+
+    // ---------------- LLDP neighbor, ARP and MAC tables (net-loom records) ----------------
+
+    private static void MapTables(RouteGroupBuilder api)
+    {
+        // Each switch's newest collection with counts.
+        api.MapGet("/tables", (NeighborTables t) => Results.Json(t.Switches(), Json));
+
+        api.MapGet("/tables/history", (string @switch, NeighborTables t) =>
+            Results.Json(t.History(@switch).Select(h => new { h.Id, h.CollectedUtc, h.Errors }), Json));
+
+        // One collection (default: the switch's newest), as stored.
+        api.MapGet("/tables/collection", (string? @switch, long? id, NeighborTables t) =>
+            (id is { } i ? t.Get(i) : @switch is not null ? t.Latest(@switch) : null) is { } snap
+                ? Results.Json(snap, Json)
+                : Results.NotFound(new { error = "No tables collected for this switch yet" }));
+
+        // For net-loom: each switch's newest collection; "inventory" reads as net-loom's InventoryResult
+        // (camelCase, enums as strings, like net-loom's API).
+        api.MapGet("/tables/export", (string? @switch, NeighborTables t) =>
+        {
+            var snaps = (@switch is not null ? [t.Latest(@switch)] : t.Switches().Select(x => t.Get(x.Id)))
+                .OfType<NeighborTables.Snapshot>().ToList();
+            if (snaps.Count == 0) return Results.NotFound(new { error = "No tables collected yet" });
+            var doc = new
+            {
+                format = "net-loom-inventory-tables",
+                version = 1,
+                generatedUtc = DateTime.UtcNow,
+                source = "SwitchUpdater",
+                // One location and one network: every device below is in both.
+                location = new { name = Models.NetLoom.NetLoomDefaults.LocationName, isDefault = true },
+                network = new { name = Models.NetLoom.NetLoomDefaults.NetworkName, cidrV4 = Models.NetLoom.NetLoomDefaults.NetworkCidrV4 },
+                devices = snaps.Select(x => new
+                {
+                    location = Models.NetLoom.NetLoomDefaults.LocationName,
+                    network = Models.NetLoom.NetLoomDefaults.NetworkName,
+                    managementIp = SwitchListParser.SplitHostPort(x.Host, 22).Host,
+                    name = x.Name,
+                    switchType = x.Type,
+                    collectedUtc = x.CollectedUtc,
+                    errors = x.Errors.Length > 0 ? x.Errors : null,
+                    ifIndexes = x.IfIndexes,
+                    inventory = new
+                    {
+                        isSuccess = true,
+                        error = (string?)null,
+                        hostname = x.Hostname.Length > 0 ? x.Hostname : null,
+                        model = x.Model.Length > 0 ? x.Model : null,
+                        arpEntries = x.Arp,
+                        connectionObservations = x.Connections,
+                        macTableEntries = x.MacTable,
+                    },
+                }),
+            };
+            var name = snaps.Count == 1 ? $"tables_{SafeName(snaps[0].Name)}.json" : $"tables_{DateTime.Now:yyyyMMdd_HHmm}.json";
+            return Results.File(JsonSerializer.SerializeToUtf8Bytes(doc, new JsonSerializerOptions(Json) { WriteIndented = true }),
+                "application/json", name);
+        });
+
+        api.MapDelete("/tables", (string @switch, NeighborTables t) => { t.Forget(@switch); return Results.Ok(); });
+    }
+
+    private static string SafeName(string s) => new(s.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '_').ToArray());
 
     /// <summary>What a template's {hostname}, {name}, {host} and {model} become for the switch a backup came from.</summary>
     private static ConfigTemplates.SwitchValues Values(AppState st, ConfigArchive.Version v) =>

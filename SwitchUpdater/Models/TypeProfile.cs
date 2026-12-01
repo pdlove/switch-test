@@ -82,6 +82,30 @@ public sealed partial class TypeProfile
     /// <summary>Staged deployment, step 2: boot into the staged image. The last command must make the switch reboot.</summary>
     public string ActivateCommands { get; set; } = "";
 
+    // ---- Neighbor and address tables (net-loom compatible; see Models/NetLoomContracts.cs) ----
+    // Each: a command and a regex with named groups, matched over the whole output (every match is a row).
+
+    /// <summary>Optional: the ifIndex of each port, so rows can be matched to net-loom's interfaces.
+    /// Groups: port, index (without index, ports are numbered 1, 2, … in the order they appear).</summary>
+    public string IfIndexCommand { get; set; } = "";
+    public string IfIndexPattern { get; set; } = "";
+    /// <summary>LLDP neighbors. Groups: port (local, required), chassis, portid, portdesc, sysname, mgmtip.</summary>
+    public string LldpCommand { get; set; } = "";
+    public string LldpPattern { get; set; } = "";
+    /// <summary>Optional regex that splits the LLDP output into one block per neighbor; the pattern is then matched once per block.</summary>
+    public string LldpSeparator { get; set; } = "";
+    /// <summary>ARP table. Groups: ip and mac (required), port, vlan.</summary>
+    public string ArpCommand { get; set; } = "";
+    public string ArpPattern { get; set; } = "";
+    /// <summary>MAC address table. Groups: mac (required), vlan, port, flags (e.g. dynamic/static).</summary>
+    public string MacTableCommand { get; set; } = "";
+    public string MacTablePattern { get; set; } = "";
+
+    [JsonIgnore]
+    public bool CanCollectTables =>
+        (LldpCommand.Trim().Length > 0 && LldpPattern.Trim().Length > 0) || (ArpCommand.Trim().Length > 0 && ArpPattern.Trim().Length > 0)
+        || (MacTableCommand.Trim().Length > 0 && MacTablePattern.Trim().Length > 0);
+
     /// <summary>Config lines matching this regex are left out of config diffs (e.g. a save counter that changes every time).</summary>
     public string ConfigIgnorePattern { get; set; } = "";
 

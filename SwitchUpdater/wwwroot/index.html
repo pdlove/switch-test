@@ -14,6 +14,7 @@
     <button data-tab="list">Switch list</button>
     <button data-tab="firmware">Firmware</button>
     <button data-tab="configs">Configs</button>
+    <button data-tab="tables">Tables</button>
     <button data-tab="settings">Settings</button>
     <button data-tab="types">Switch types</button>
   </nav>
@@ -47,6 +48,7 @@
         <option value="ActivateStaged">Activate staged</option>
       </select>
       <label class="inline"><input type="checkbox" data-quick="doPostCommands"> Post-cmds</label>
+      <label class="inline" title="Collect the LLDP neighbor, ARP and MAC tables (Tables tab), right after the backup"><input type="checkbox" data-quick="doTables"> Tables</label>
     </div>
     <div id="summary" class="summary"></div>
     <div id="modeNote" class="mode-note" hidden></div>
@@ -206,6 +208,40 @@
     </div>
   </section>
 
+  <!-- ================= TABLES ================= -->
+  <section id="tab-tables" class="tab">
+    <div class="configs-layout">
+      <div class="card cfg-nav">
+        <div class="card-title">Switches <span id="tblCount" class="help small"></span></div>
+        <input type="search" id="tblFilter" placeholder="Filter by name or address" style="width:100%;margin-bottom:8px">
+        <div id="tblSwitches" class="cfg-switches"></div>
+        <div id="tblNone" class="empty" hidden>No tables yet. Tick <b>Tables</b> on the Run tab and run the switches
+          (with Backup and Upgrade off, a run only collects the tables).</div>
+        <a class="button" id="tblExportAll" href="/api/tables/export" download title="Every switch's newest tables, in net-loom's InventoryResult format">Export all for net-loom</a>
+      </div>
+      <div class="cfg-main">
+        <div class="card">
+          <div class="diff-head">
+            <strong id="tblTitle">Select a switch</strong>
+            <label class="inline" id="tblWhenLabel" hidden>collected <select id="tblWhen"></select></label>
+            <span class="sep"></span>
+            <a class="button" id="tblExport" download hidden>Export for net-loom</a>
+            <button type="button" id="tblDelete" class="danger" hidden>Delete…</button>
+          </div>
+          <div id="tblErrors" class="error small" hidden></div>
+          <nav class="subtabs" id="tblTabs" hidden>
+            <button type="button" data-tbl="lldp" class="active">LLDP neighbors</button>
+            <button type="button" data-tbl="arp">ARP</button>
+            <button type="button" data-tbl="mac">MAC table</button>
+            <button type="button" data-tbl="raw">Command output</button>
+          </nav>
+          <input type="search" id="tblRowFilter" placeholder="Filter rows (port, MAC, IP, name…)" style="width:100%;margin:8px 0" hidden>
+          <div id="tblBody"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ================= SETTINGS ================= -->
   <section id="tab-settings" class="tab">
     <fieldset class="lockable">
@@ -248,6 +284,7 @@
         <nav class="subtabs" id="typeSubtabs">
           <button type="button" data-subtab="general" class="active">General</button>
           <button type="button" data-subtab="commands">Commands</button>
+          <button type="button" data-subtab="tables">Tables</button>
           <button type="button" data-subtab="templates">Templates</button>
         </nav>
         <fieldset class="lockable" id="typeForm"></fieldset>

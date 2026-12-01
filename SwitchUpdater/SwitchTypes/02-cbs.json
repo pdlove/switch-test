@@ -51,6 +51,16 @@
   "afterPasswordChangeCommands": [
     "copy running-config startup-config"
   ],
+  // LLDP neighbor, ARP and MAC tables, in net-loom's records (see README). CBS250/350 (gi1/0/1 ports): formats from Cisco's CLI guides; net-loom has no parser for this family yet. Check them with one switch.
+  "ifIndexCommand": "",
+  "ifIndexPattern": "",
+  "lldpCommand": "show lldp neighbors",
+  "lldpSeparator": "",
+  "lldpPattern": "(?i)^\\s*(?<port>(?:gi|te|fa|xg|po)\\d+(?:/\\d+)*)\\s+(?<chassis>\\S+)\\s+(?<portid>\\S+)\\s+(?<sysname>\\S+)",
+  "arpCommand": "show arp",
+  "arpPattern": "(?i)^\\s*vlan\\s+(?<vlan>\\d+)\\s+(?:(?<port>(?:gi|te|fa|xg|po)\\S+)\\s+)?(?<ip>\\d{1,3}(?:\\.\\d{1,3}){3})\\s+(?<mac>[0-9a-f]{2}(?::[0-9a-f]{2}){5})",
+  "macTableCommand": "show mac address-table",
+  "macTablePattern": "(?i)^\\s*(?<vlan>\\d+)\\s*\\|?\\s*(?<mac>[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}|[0-9a-f]{4}\\.[0-9a-f]{4}\\.[0-9a-f]{4})\\s*\\|?\\s*(?:(?<port>[a-z][\\w/.-]*|\\d+)\\s*\\|?\\s*(?<flags>dynamic|static|self|management|secure|learned|permanent)\\b|(?<flags>dynamic|static|self|management|secure|learned|permanent)\\s*\\|?\\s*(?<port>[a-z][\\w/.-]*|\\d+))",
   "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror:|unrecognized|incomplete command|invalid)",
   "confirmResponse": "Y",

@@ -318,3 +318,7 @@ label.button.primary { background: var(--accent); border-color: var(--accent); c
 .subtabs button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
 #tplList table { margin-top: 6px; }
 #tplList .link { font-size: 12px; color: var(--accent); }
+
+/* Tables tab: raw command output */
+pre.raw-output { max-height: 420px; overflow: auto; background: var(--code-bg, #f6f8fa); padding: 8px; font-size: 12px; white-space: pre; }
+#tblBody details { margin: 6px 0; }

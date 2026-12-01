@@ -66,6 +66,7 @@ function showTab(name) {
   if (name === "types") loadFirmwareList();
   if (name === "firmware") loadFirmware();
   if (name === "configs") loadConfigs();
+  if (name === "tables") loadTables();
 }
 $("#tabs").addEventListener("click", e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 document.addEventListener("click", e => {
@@ -601,6 +602,134 @@ function putFile(file, overwrite, onProgress) {
   });
 }
 
+// ---------------------------------------------------------------- LLDP / ARP / MAC tables
+const tbl = { switches: [], key: null, snap: null, view: "lldp", following: true };
+
+async function loadTables() {
+  try { tbl.switches = await api("GET", "/api/tables"); renderTableSwitches(); }
+  catch (e) { toast(e.message, true); }
+}
+setInterval(() => { if ($("#tab-tables").classList.contains("active")) loadTables(); }, 10000);
+
+function renderTableSwitches() {
+  const q = $("#tblFilter").value.trim().toLowerCase();
+  const list = tbl.switches.filter(s => !q || [s.name, s.hostname, s.host].some(x => (x || "").toLowerCase().includes(q)));
+  $("#tblCount").textContent = tbl.switches.length ? `(${tbl.switches.length})` : "";
+  $("#tblNone").hidden = tbl.switches.length > 0;
+  $("#tblExportAll").hidden = tbl.switches.length === 0;
+  const html = list.map(s => `
+    <button type="button" class="type-item ${s.switch === tbl.key ? "active" : ""}" data-tbl-switch="${esc(s.switch)}">
+      <span class="type-name">${esc(s.name || s.hostname || s.host)}</span>
+      <span class="type-meta"><span class="mono">${esc(s.host)}</span> · ${esc(s.type)}</span>
+      <span class="type-meta">${s.lldp} LLDP · ${s.arp} ARP · ${s.mac} MAC</span>
+      <span class="type-meta">${esc(fmtDate(s.collectedUtc))}${s.errors ? ' <span class="tag warn" title="' + esc(s.errors) + '">problems</span>' : ""}</span>
+    </button>`).join("");
+  const el = $("#tblSwitches");
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  // A newer collection for the open switch: show it (unless an older one was picked).
+  const cur = tbl.switches.find(s => s.switch === tbl.key);
+  if (cur && tbl.snap && tbl.following && cur.id !== tbl.snap.id) openTables(tbl.key);
+}
+$("#tblFilter").addEventListener("input", renderTableSwitches);
+$("#tblSwitches").addEventListener("click", e => {
+  const b = e.target.closest("[data-tbl-switch]");
+  if (b) openTables(b.dataset.tblSwitch);
+});
+
+function showTableControls(on) {
+  for (const id of ["#tblExport", "#tblDelete", "#tblTabs", "#tblRowFilter", "#tblWhenLabel"]) $(id).hidden = !on;
+}
+
+async function openTables(key, id) {
+  tbl.key = key;
+  tbl.following = id == null;
+  $("#tblSwitches").dataset.html = "";
+  renderTableSwitches();
+  try {
+    const [history, snap] = await Promise.all([
+      api("GET", "/api/tables/history?switch=" + encodeURIComponent(key)),
+      api("GET", "/api/tables/collection?" + (id != null ? "id=" + id : "switch=" + encodeURIComponent(key))),
+    ]);
+    if (key !== tbl.key) return;
+    tbl.snap = snap;
+    $("#tblWhen").innerHTML = history.map((h, i) =>
+      `<option value="${h.id}" ${h.id === snap.id ? "selected" : ""}>${esc(fmtDate(h.collectedUtc))}${i === 0 ? " (newest)" : ""}${h.errors ? " ⚠" : ""}</option>`).join("");
+    $("#tblTitle").textContent = `${snap.name || snap.hostname || snap.host} (${snap.host})${snap.model ? " · " + snap.model : ""}`;
+    showTableControls(true);
+    $("#tblExport").href = "/api/tables/export?switch=" + encodeURIComponent(key);
+    $("#tblErrors").hidden = !snap.errors;
+    $("#tblErrors").textContent = snap.errors ? "Problems: " + snap.errors : "";
+    renderTableRows();
+  } catch (e) { toast(e.message, true); }
+}
+$("#tblWhen").addEventListener("change", e => openTables(tbl.key, Number(e.target.value)));
+$("#tblTabs").addEventListener("click", e => {
+  const b = e.target.closest("[data-tbl]");
+  if (!b) return;
+  tbl.view = b.dataset.tbl;
+  $$("#tblTabs button").forEach(x => x.classList.toggle("active", x === b));
+  renderTableRows();
+});
+$("#tblRowFilter").addEventListener("input", () => renderTableRows());
+$("#tblDelete").addEventListener("click", async () => {
+  const s = tbl.switches.find(x => x.switch === tbl.key);
+  if (!confirm(`Delete all collected tables of ${s?.name || tbl.key}?`)) return;
+  try {
+    await api("DELETE", "/api/tables?switch=" + encodeURIComponent(tbl.key));
+    tbl.key = null;
+    tbl.snap = null;
+    $("#tblBody").innerHTML = "";
+    $("#tblTitle").textContent = "Select a switch";
+    showTableControls(false);
+    $("#tblErrors").hidden = true;
+    loadTables();
+  } catch (e) { toast(e.message, true); }
+});
+
+/** Natural order for port names (port2 before port10, gi1/0/2 before gi1/0/10). */
+const portKey = p => String(p || "").replace(/\d+/g, d => d.padStart(6, "0"));
+const byPort = (a, b) => portKey(a).localeCompare(portKey(b));
+
+function renderTableRows() {
+  const snap = tbl.snap;
+  if (!snap) return;
+  const q = $("#tblRowFilter").value.trim().toLowerCase();
+  const hit = cells => !q || cells.some(c => String(c ?? "").toLowerCase().includes(q));
+  const ipByMac = {};
+  for (const a of snap.arp) ipByMac[a.macAddress] = a.ipAddress;
+  const idx = v => v == null || v === 0 ? '<span class="help">–</span>' : esc(v);
+  const table = (head, rows, empty) => rows.length
+    ? `<table class="grid compact"><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`
+    : `<div class="empty">${empty}</div>`;
+  let html;
+  if (tbl.view === "lldp") {
+    const rows = snap.connections.filter(c => c.detectionType === "Lldp")
+      .sort((a, b) => byPort(a.localPortName, b.localPortName))
+      .filter(c => hit([c.localPortName, c.remoteSystemName, c.remoteChassisId, c.remotePortId, c.remotePortDescription, c.remoteMgmtIp]))
+      .map(c => `<tr><td class="mono">${esc(c.localPortName)}</td><td class="num small">${idx(c.localIfIndex)}</td>
+        <td>${esc(c.remoteSystemName || "")}</td><td class="mono small">${esc(c.remoteChassisId || "")}</td>
+        <td class="mono">${esc(c.remotePortId || "")}</td><td class="small">${esc(c.remotePortDescription || "")}</td>
+        <td class="mono small">${esc(c.remoteMgmtIp || "")}</td></tr>`);
+    html = table(["Local port", "ifIndex", "Neighbor", "Chassis ID", "Remote port", "Port description", "Mgmt IP"], rows, "No LLDP neighbors.");
+  } else if (tbl.view === "arp") {
+    const rows = [...snap.arp].sort((a, b) => portKey(a.ipAddress).localeCompare(portKey(b.ipAddress)))
+      .filter(a => hit([a.ipAddress, a.macAddress, a.portName, a.vlanId]))
+      .map(a => `<tr><td class="mono">${esc(a.ipAddress)}</td><td class="mono">${esc(a.macAddress)}</td>
+        <td class="mono">${esc(a.portName || "")}</td><td class="num">${esc(a.vlanId ?? "")}</td><td class="num small">${idx(a.ifIndex)}</td></tr>`);
+    html = table(["IP address", "MAC address", "Interface", "VLAN", "ifIndex"], rows, "No ARP entries.");
+  } else if (tbl.view === "mac") {
+    const rows = [...snap.macTable].sort((a, b) => byPort(a.portName, b.portName) || a.vlanId - b.vlanId)
+      .filter(m => hit([m.mac, m.portName, m.vlanId, m.flags, ipByMac[m.mac]]))
+      .map(m => `<tr><td class="mono">${esc(m.portName)}</td><td class="num">${esc(m.vlanId)}</td><td class="mono">${esc(m.mac)}</td>
+        <td class="mono small">${esc(ipByMac[m.mac] || "")}</td><td class="small">${esc(m.flags)}</td><td class="num small">${idx(m.localIfIndex)}</td></tr>`);
+    html = table(["Port", "VLAN", "MAC address", "IP (from ARP)", "Type", "ifIndex"], rows, "No MAC table entries.");
+  } else {
+    html = snap.raw.length ? snap.raw.map(r => `<details><summary class="mono">${esc(r.command)} <span class="help small">(${esc(r.table)}, ${r.output.split("\n").length} lines)</span></summary>
+      <pre class="raw-output">${esc(r.output)}</pre></details>`).join("") : `<div class="empty">No commands were run.</div>`;
+  }
+  $("#tblBody").innerHTML = html;
+}
+
 // ---------------------------------------------------------------- config archive
 const cfg = { switches: [], key: null, versions: [], to: null, from: null };
 
@@ -937,6 +1066,21 @@ const PROFILE = [
   { k: "promptAnswers", label: "Answers to specific prompts", t: "area",
     hint: "One per line: regex => answer, checked before the (y/n) answer above. {enter} sends Enter. E.g. reboot now\\? *\\(y/n\\) => n{enter}" },
   { k: "errorPattern", label: "Error regex", t: "text", mono: true, hint: "Output matching this counts as a failed command." },
+  { tab: "tables" },
+  { help: "Collected when Tables is ticked on the Run tab, and stored as net-loom's records (Tables tab; Export for net-loom). Each table: a command, and a regex with named groups matched over its output — every match is a row. Leave a command empty to skip that table." },
+  { h: "Port ifIndex (optional)" },
+  { k: "ifIndexCommand", label: "Command", t: "text", mono: true, hint: "Gives each port its ifIndex, so rows match net-loom's interfaces." },
+  { k: "ifIndexPattern", label: "Regex", t: "text", mono: true, hint: "Groups: port, index. Without index, ports are numbered 1, 2, … in order (FortiSwitch port summary)." },
+  { h: "LLDP neighbors" },
+  { k: "lldpCommand", label: "Command", t: "text", mono: true },
+  { k: "lldpPattern", label: "Regex", t: "text", mono: true, hint: "Groups: port (local, required), chassis, portid, portdesc, sysname, mgmtip. A row needs chassis or sysname." },
+  { k: "lldpSeparator", label: "Block separator", t: "text", mono: true, hint: "Optional regex splitting the output into one block per neighbor; the regex is then matched once per block (e.g. FortiSwitch: _{15,})." },
+  { h: "ARP table" },
+  { k: "arpCommand", label: "Command", t: "text", mono: true },
+  { k: "arpPattern", label: "Regex", t: "text", mono: true, hint: "Groups: ip, mac (required), port, vlan." },
+  { h: "MAC address table" },
+  { k: "macTableCommand", label: "Command", t: "text", mono: true },
+  { k: "macTablePattern", label: "Regex", t: "text", mono: true, hint: "Groups: mac (required), vlan, port, flags (dynamic → learned, static → static)." },
   { tab: "templates" },
   { h: "Comparing configs" },
   { k: "configIgnorePattern", label: "Ignore in config diffs (regex)", t: "text", mono: true,

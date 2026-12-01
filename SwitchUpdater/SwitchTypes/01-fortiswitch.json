@@ -46,6 +46,16 @@
     "set password {newpassword}",
     "end"
   ],
+  // LLDP neighbor, ARP and MAC tables, in net-loom's records (see README). FortiSwitch: commands and formats from net-loom's FortiSwitchModule (ifIndex = order in the port summary, as there).
+  "ifIndexCommand": "diagnose switch physical-ports summary",
+  "ifIndexPattern": "(?i)^\\s+(?<port>\\S+)\\s+(?:up|down)\\s+\\S+\\s+\\S+\\s+(?:full|half|-)\\s+\\S+",
+  "lldpCommand": "get switch lldp neighbors-detail",
+  "lldpSeparator": "_{15,}",
+  "lldpPattern": "(?s)Neighbor learned on port\\s+(?<port>\\S+)\\s+by(?:(?=.*?Chassis ID:\\s*(?<chassis>[^\\s(]+)))?(?:(?=.*?System Name:[ \\t]*(?<sysname>[^\\r\\n]+)))?(?:(?=.*?Port ID:\\s*(?<portid>[^\\s(]+)))?(?:(?=.*?Port description:[ \\t]*(?<portdesc>[^\\r\\n]+)))?(?:(?=.*?Management IP Address:\\s*(?<mgmtip>\\S+)))?",
+  "arpCommand": "get system arp",
+  "arpPattern": "^\\s*(?<ip>\\d{1,3}(?:\\.\\d{1,3}){3})\\s+\\d+\\s+(?<mac>[\\da-fA-F]{2}(?::[\\da-fA-F]{2}){5})\\s+(?<port>\\S+)",
+  "macTableCommand": "diag switch mac-address list",
+  "macTablePattern": "^\\s*MAC:\\s+(?<mac>[\\da-fA-F:]+)\\s+VLAN:\\s+(?<vlan>\\d+)\\s+Port:\\s+(?<port>[^\\s(]+)\\(port-id[^\\r\\n]*\\r?\\n\\s*Flags:[^\\[\\r\\n]*\\[\\s*(?<flags>[^\\]]*?)\\s*\\]",
   // The config's save counter changes on every save; leave it out of config diffs.
   "configIgnorePattern": "^#conf_file_ver=",
   "errorPattern": "(?i)(command fail|\\bfail(ed|ure)?\\b|unknown action|parse error|\\berror:|invalid)",

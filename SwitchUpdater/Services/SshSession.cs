@@ -455,9 +455,20 @@ public sealed partial class SshSession : IDisposable
             {
                 if (MoreRegex().IsMatch(line))
                 {
+                    // Take the "--More--" out of the captured output: the switch erases it with \r and spaces (or
+                    // backspaces), and since \r is dropped it would otherwise stay glued to the front of the next
+                    // row, which a table regex anchored at the line start then misses (one row per page).
+                    lock (_lock)
+                    {
+                        int ls = _screen.Length;
+                        while (ls > 0 && _screen[ls - 1] != '\n') ls--;
+                        if (MoreRegex().Match(_screen.ToString(ls, _screen.Length - ls)) is { Success: true } mm)
+                            _screen.Length = ls + mm.Index;
+                        len = _screen.Length;
+                        _lastDataUtc = DateTime.UtcNow;
+                    }
                     Write(" ");
                     scanFrom = len;
-                    lock (_lock) _lastDataUtc = DateTime.UtcNow;
                     continue;
                 }
                 // Type-specific answers first: e.g. "reboot now? (y/n)" must be answered "n" while staging.

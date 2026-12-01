@@ -22,6 +22,7 @@ builder.Services.AddSingleton<PasswordVault>();
 builder.Services.AddSingleton<FirmwareStore>();
 builder.Services.AddSingleton<ConfigArchive>();
 builder.Services.AddSingleton<ConfigTemplates>();
+builder.Services.AddSingleton<NeighborTables>();
 PasswordVault.AddKeyStorage(builder.Services); // persistent encryption keys: saved switch passwords and login cookies
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));

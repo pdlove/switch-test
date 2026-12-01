@@ -29,9 +29,12 @@ public sealed class AppState
 
     private readonly ConfigArchive _archive;
     private readonly ConfigTemplates _templates;
+    private readonly NeighborTables _tables;
 
-    public AppState(TftpServer tftp, PasswordVault vault, ConfigArchive archive, ConfigTemplates templates, ILogger<AppState> log)
+    public AppState(TftpServer tftp, PasswordVault vault, ConfigArchive archive, ConfigTemplates templates, NeighborTables tables,
+        ILogger<AppState> log)
     {
+        _tables = tables;
         _tftp = tftp;
         _archive = archive;
         _templates = templates;
@@ -180,6 +183,15 @@ public sealed class AppState
             to.PromptAnswers = from.PromptAnswers;
             to.SwitchVariables = from.SwitchVariables;
             to.ConfigIgnorePattern = from.ConfigIgnorePattern;
+            to.IfIndexCommand = from.IfIndexCommand;
+            to.IfIndexPattern = from.IfIndexPattern;
+            to.LldpCommand = from.LldpCommand;
+            to.LldpPattern = from.LldpPattern;
+            to.LldpSeparator = from.LldpSeparator;
+            to.ArpCommand = from.ArpCommand;
+            to.ArpPattern = from.ArpPattern;
+            to.MacTableCommand = from.MacTableCommand;
+            to.MacTablePattern = from.MacTablePattern;
             to.ErrorPattern = from.ErrorPattern;
             to.ConfirmResponse = from.ConfirmResponse;
             Save();
@@ -412,7 +424,7 @@ public sealed class AppState
         LastError = "";
         Dictionary<string, string> versions;
         lock (_fwVersions) versions = new(_fwVersions, StringComparer.OrdinalIgnoreCase); // fixed for the whole run
-        var runner = new UpdateRunner(Settings, _tftp, script, versions, _archive, RememberSwitch, _templates);
+        var runner = new UpdateRunner(Settings, _tftp, script, versions, _archive, RememberSwitch, _templates, _tables);
         LastRunFolder = runner.RunLogFolder;
         ChangeTracker.Bump();
 
