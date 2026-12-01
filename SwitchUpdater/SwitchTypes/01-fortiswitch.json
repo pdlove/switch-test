@@ -39,6 +39,13 @@
   "activateCommands": [
     "execute reboot"
   ],
+  // New password (when the switch still accepts the old one). FortiSwitchOS saves the configuration by itself.
+  "changePasswordCommands": [
+    "config system admin",
+    "edit {username}",
+    "set password {newpassword}",
+    "end"
+  ],
   // The config's save counter changes on every save; leave it out of config diffs.
   "configIgnorePattern": "^#conf_file_ver=",
   "errorPattern": "(?i)(command fail|\\bfail(ed|ure)?\\b|unknown action|parse error|\\berror:|invalid)",

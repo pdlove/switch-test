@@ -271,6 +271,21 @@ Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
   - **Forget** on a type's page removes the password from memory and from the database. Setting a password without Remember
     also deletes the saved copy, and deleting a type deletes its saved password.
   - The same keys sign the login cookie, so restarting the server no longer logs browsers out (once, after upgrading, everyone logs in again).
+- **Changing switch passwords:** set a **New password** on the type's General page (Remember works as for the password).
+  Every switch of that type then ends up with it:
+  - Logins try the new password first, then the password (one try each, to keep failed logins few).
+  - A switch that still accepts the old password gets the type's **Change password commands** (Commands tab; `{username}`,
+    `{newpassword}`), then the **After a password change** commands (e.g. save the configuration). A second login with the
+    new password must then work, or the switch fails and keeps its old password; the first session stays open meanwhile.
+  - A switch that says the password has expired ("Your password is aged out", e.g. a CBS220 with password aging) is given the
+    new password at login (both "Enter new password" and "Confirm new password"), then the after-change commands run.
+  - If the switch refuses the new password (length, complexity, reuse), it fails with the switch's reason.
+  - The new password is masked (********) in logs. Without a new password, an expired one fails with a message saying so.
+  - When every switch has it, **Make it the password** turns the new password into the password.
+  - Built-in commands: CBS220 `username {username} privilege 15 algorithm-type sha256 secret {newpassword}`,
+    CBS250/350 `username {username} password {newpassword} privilege 15` (both then `copy running-config startup-config`),
+    FortiSwitch `config system admin` / `edit {username}` / `set password {newpassword}` / `end`. They set privilege 15:
+    change them if the login has a lower level. Check them on one switch first.
   Settings from versions before switch types existed are carried over to the built-in types automatically.
 - **Staged firmware:** the `staged` table in `settings.db` (switch address, firmware file, time).
 - **Configuration archive:** `configs.db` next to `settings.db` (every received backup, per switch).

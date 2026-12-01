@@ -10,7 +10,10 @@ namespace SwitchUpdater.Services;
 public enum WaitResult { Prompt, Disconnected, Timeout }
 
 /// <summary>Credentials were rejected; retrying would only risk locking the account.</summary>
-public sealed class LoginFailedException(string message) : Exception(message);
+public class LoginFailedException(string message) : Exception(message);
+
+/// <summary>The switch requires a new password (expired) and none is set, or it rejected the new one.</summary>
+public sealed class PasswordChangeException(string message) : LoginFailedException(message);
 
 /// <summary>
 /// Interactive SSH shell to a switch. All output is cleaned of terminal escape codes and copied
@@ -38,6 +41,13 @@ public sealed partial class SshSession : IDisposable
     [GeneratedRegex(@"Password\s*:\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex PasswordPromptRegex();
 
+    /// <summary>Asked for after an expired password: "Enter new password :", "Confirm new password :", "Retype password:" …</summary>
+    [GeneratedRegex(@"(\bnew\b|confirm|re-?type|re-?enter|repeat|verify).{0,30}password\s*:\s*$|password.{0,20}\b(again|confirm\w*)\s*:\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex NewPasswordPromptRegex();
+
+    [GeneratedRegex(@"(\bold\b|current).{0,20}password\s*:\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex OldPasswordPromptRegex();
+
     [GeneratedRegex(@"Press 'a' to accept", RegexOptions.IgnoreCase)]
     private static partial Regex AcceptBannerRegex();
 
@@ -46,6 +56,10 @@ public sealed partial class SshSession : IDisposable
     private List<TypeProfile.PromptAnswer> _answers = [];
     private readonly string _host;
     private readonly int _port;
+    /// <summary>The password this session logs in with: the type's password, or its new password on the retry.</summary>
+    private string _loginPassword;
+    /// <summary>How often the user name/password are given before the login counts as rejected (1 when another password follows).</summary>
+    private int _loginTries = 2;
     private SshClient? _client;
     private ShellStream? _shell;
 
@@ -67,6 +81,7 @@ public sealed partial class SshSession : IDisposable
         _connectTimeout = connectTimeout;
         _entry = entry;
         _profile = profile;
+        _loginPassword = profile.Password;
         UseProfile(profile);
         _host = entry.Host;
         _port = entry.Port;
@@ -85,10 +100,66 @@ public sealed partial class SshSession : IDisposable
 
     public bool IsClosed => _closed || _client is not { IsConnected: true };
 
+    /// <summary>True when the switch made us change its (expired) password during this login.</summary>
+    public bool PasswordChanged { get; private set; }
+
+    /// <summary>True when the login used the type's new password (the switch had already been changed).</summary>
+    public bool UsedNewPassword => _profile.NewPassword.Length > 0 && _loginPassword == _profile.NewPassword;
+
+    private string? _hidden;
+    private readonly StringBuilder _held = new();
+
+    /// <summary>
+    /// Until disposed, the switch's output is held back from the transcript and released with <paramref name="secret"/>
+    /// replaced by ********, so a password in a command's echo never reaches the log.
+    /// </summary>
+    public IDisposable HideInTranscript(string secret)
+    {
+        lock (_lock) _hidden = secret;
+        return new Releaser(this);
+    }
+
+    private sealed class Releaser(SshSession s) : IDisposable
+    {
+        public void Dispose()
+        {
+            string text;
+            lock (s._lock)
+            {
+                text = s._hidden is { Length: > 0 } h ? s._held.ToString().Replace(h, "********") : s._held.ToString();
+                s._held.Clear();
+                s._hidden = null;
+            }
+            if (text.Length > 0) s._entry.AppendTerminal(text);
+        }
+    }
+
     /// <summary>Connects, logs in (including the CBS in-shell "User Name:" login) and waits for the CLI prompt.</summary>
     public static async Task<SshSession> OpenAsync(SwitchEntry entry, TypeProfile profile, TimeSpan connectTimeout, CancellationToken ct)
     {
-        var s = new SshSession(entry, profile, connectTimeout);
+        // With a new password set, it is tried first (switches already changed); then the current one.
+        if (profile.NewPassword.Length == 0 || profile.NewPassword == profile.Password || profile.Password.Length == 0)
+            return await OpenWithAsync(entry, profile, profile.NewPassword.Length > 0 && profile.Password.Length == 0 ? profile.NewPassword : profile.Password,
+                connectTimeout, ct);
+        try
+        {
+            return await OpenWithAsync(entry, profile, profile.NewPassword, connectTimeout, ct, tries: 1);
+        }
+        catch (LoginFailedException ex) when (ex is not PasswordChangeException)
+        {
+            entry.Info($"{ex.Message}; trying the current password");
+            return await OpenWithAsync(entry, profile, profile.Password, connectTimeout, ct);
+        }
+    }
+
+    /// <summary>A second login with the new password only (to check a password change), without the fallback.</summary>
+    public static Task<SshSession> OpenWithNewPasswordAsync(SwitchEntry entry, TypeProfile profile, TimeSpan connectTimeout, CancellationToken ct) =>
+        OpenWithAsync(entry, profile, profile.NewPassword, connectTimeout, ct);
+
+    private static async Task<SshSession> OpenWithAsync(SwitchEntry entry, TypeProfile profile, string password,
+        TimeSpan connectTimeout, CancellationToken ct, int tries = 2)
+    {
+        var s = new SshSession(entry, profile, connectTimeout) { _loginPassword = password, _loginTries = tries };
         try
         {
             await s.ConnectAsync(ct);
@@ -101,15 +172,38 @@ public sealed partial class SshSession : IDisposable
         }
     }
 
+    private string NewPasswordOrThrow()
+    {
+        if (_profile.NewPassword.Length == 0)
+            throw new PasswordChangeException($"The switch says the password of '{_profile.Username}' has expired and asks for a new one. " +
+                                              $"Set a new password for {_profile.Name} (Switch types → General → New password) and run it again.");
+        return _profile.NewPassword;
+    }
+
     private async Task ConnectAsync(CancellationToken ct)
     {
+        Exception? changeError = null;
         var kbd = new KeyboardInteractiveAuthenticationMethod(_profile.Username);
         kbd.AuthenticationPrompt += (_, e) =>
         {
-            foreach (var p in e.Prompts) p.Response = _profile.Password;
+            foreach (var p in e.Prompts)
+            {
+                if (NewPasswordPromptRegex().IsMatch(p.Request.TrimEnd() + (p.Request.TrimEnd().EndsWith(':') ? "" : ":")))
+                {
+                    try { p.Response = NewPasswordOrThrow(); PasswordChanged = true; }
+                    catch (PasswordChangeException ex) { changeError = ex; p.Response = ""; }
+                }
+                else p.Response = _loginPassword;
+            }
         };
-        var info = new Renci.SshNet.ConnectionInfo(_host, _port, _profile.Username,
-            new PasswordAuthenticationMethod(_profile.Username, _profile.Password), kbd)
+        var pwAuth = new PasswordAuthenticationMethod(_profile.Username, _loginPassword);
+        pwAuth.PasswordExpired += (_, e) =>
+        {
+            // SSH-level "password change required" (SSH_MSG_USERAUTH_PASSWD_CHANGEREQ).
+            try { e.NewPassword = System.Text.Encoding.UTF8.GetBytes(NewPasswordOrThrow()); PasswordChanged = true; }
+            catch (PasswordChangeException ex) { changeError = ex; }
+        };
+        var info = new Renci.SshNet.ConnectionInfo(_host, _port, _profile.Username, pwAuth, kbd)
         {
             Timeout = _connectTimeout,
         };
@@ -135,6 +229,8 @@ public sealed partial class SshSession : IDisposable
         }
         catch (SshAuthenticationException ex)
         {
+            if (changeError is not null) throw changeError;
+            if (PasswordChanged) throw new PasswordChangeException($"The switch did not accept the new password: {ex.Message}");
             throw new LoginFailedException($"SSH authentication failed: {ex.Message}");
         }
         var serverVersion = _client.ConnectionInfo.ServerVersion ?? "";
@@ -152,7 +248,9 @@ public sealed partial class SshSession : IDisposable
         var loginWait = TimeSpan.FromSeconds(Math.Max(45, _connectTimeout.TotalSeconds * 2));
         var r = await WaitCoreAsync(start, loginWait, login: true, probeWhenSilent: false, ct, pokeAfter: TimeSpan.FromSeconds(4), busy: null);
         if (r == WaitResult.Disconnected)
-            throw new LoginFailedException("Connection closed during login (wrong credentials?)");
+            throw PasswordChanged
+                ? new PasswordChangeException("Connection closed after the new password was sent (the switch didn't accept it?)")
+                : new LoginFailedException("Connection closed during login (wrong credentials?)");
         if (r == WaitResult.Timeout)
             throw new TimeoutException($"No CLI prompt within {loginWait.TotalSeconds:0}s after login (Settings → SSH connect timeout)");
 
@@ -164,6 +262,8 @@ public sealed partial class SshSession : IDisposable
         if (m.Success)
             _prompt = new Regex("^" + Regex.Escape(m.Groups[1].Value) + @"[^\n]{0,60}?[#>]\s?$");
         _entry.Info($"Logged in, prompt '{promptLine.Trim()}'");
+        if (PasswordChanged) _entry.Info($"The password of '{_profile.Username}' was changed to the new password on this switch");
+        else if (UsedNewPassword && _profile.NewPassword != _profile.Password) _entry.Info("Logged in with the new password");
     }
 
     // ---------------- reading ----------------
@@ -182,8 +282,10 @@ public sealed partial class SshSession : IDisposable
                 var cleaned = Clean(chars.AsSpan(0, cn));
                 if (cleaned.Length > 0)
                 {
+                    bool held = false;
                     lock (_lock)
                     {
+                        if (_hidden is not null) { _held.Append(cleaned); held = true; }
                         foreach (var c in cleaned)
                         {
                             if (c == '\b')
@@ -194,7 +296,7 @@ public sealed partial class SshSession : IDisposable
                         }
                         _lastDataUtc = DateTime.UtcNow;
                     }
-                    _entry.AppendTerminal(cleaned);
+                    if (!held) _entry.AppendTerminal(cleaned);
                 }
                 _signal.Release();
             }
@@ -323,7 +425,7 @@ public sealed partial class SshSession : IDisposable
         var deadline = DateTime.UtcNow + timeout;
         var began = DateTime.UtcNow;
         int scanFrom = start;
-        int userAnswers = 0, passAnswers = 0;
+        int userAnswers = 0, passAnswers = 0, newAnswers = 0;
         bool poked = false;
         // After an answer sent without Enter: where it was sent, so a switch that waits for Enter gets one.
         int? answeredAt = null;
@@ -387,15 +489,38 @@ public sealed partial class SshSession : IDisposable
                 {
                     if (UserPromptRegex().IsMatch(line))
                     {
-                        if (++userAnswers > 2) throw new LoginFailedException("Login rejected (asked for user name again)");
+                        if (++userAnswers > _loginTries) throw new LoginFailedException("Login rejected (asked for user name again)");
                         Write(_profile.Username + "\r");
+                        scanFrom = len;
+                        continue;
+                    }
+                    // Expired password: the switch asks for a new one (and to confirm it, maybe for the old one).
+                    if (OldPasswordPromptRegex().IsMatch(line))
+                    {
+                        _entry.Info("The switch asks for the current password (password change)");
+                        Write(_loginPassword + "\r");
+                        scanFrom = len;
+                        continue;
+                    }
+                    if (NewPasswordPromptRegex().IsMatch(line))
+                    {
+                        var pw = NewPasswordOrThrow();
+                        if (++newAnswers > 4)
+                            throw new PasswordChangeException("The switch keeps asking for a new password: it doesn't accept the one set " +
+                                                              "(see its message in the log: length, complexity or reuse rules?)");
+                        if (newAnswers == 1) _entry.Info("The password has expired; answering with the new password");
+                        Write(pw + "\r");
+                        PasswordChanged = true;
                         scanFrom = len;
                         continue;
                     }
                     if (PasswordPromptRegex().IsMatch(line))
                     {
-                        if (++passAnswers > 2) throw new LoginFailedException("Login rejected (asked for password again)");
-                        Write(_profile.Password + "\r");
+                        if (++passAnswers > _loginTries)
+                            throw PasswordChanged
+                                ? new PasswordChangeException("The switch didn't accept the new password (asked for the password again)")
+                                : new LoginFailedException("Login rejected (asked for password again)");
+                        Write((PasswordChanged ? _profile.NewPassword : _loginPassword) + "\r"); // some log in again after a change
                         scanFrom = len;
                         continue;
                     }

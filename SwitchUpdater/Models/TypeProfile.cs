@@ -26,6 +26,14 @@ public sealed partial class TypeProfile
     [JsonIgnore]
     public string Password { get; set; } = "";
 
+    /// <summary>
+    /// Given to a switch that says the password has expired and asks for a new one; also tried when the
+    /// password is rejected (the switch was changed already). Never written to disk (only saved encrypted, like Password).
+    /// </summary>
+    [NotPersisted]
+    [JsonIgnore]
+    public string NewPassword { get; set; } = "";
+
     public int Port { get; set; } = 22;
 
     /// <summary>Default firmware file name on the TFTP server (can be overridden per switch).</summary>
@@ -60,6 +68,14 @@ public sealed partial class TypeProfile
     /// <summary>The last command is expected to make the switch reboot.</summary>
     public string UpgradeCommands { get; set; } = "";
     public string PostUpdateCommands { get; set; } = "";
+
+    /// <summary>
+    /// Run when a new password is set and the switch still accepted the old one: change the login's password to
+    /// {newpassword} ({username} is the login). Afterwards a second login with the new password must work.
+    /// </summary>
+    public string ChangePasswordCommands { get; set; } = "";
+    /// <summary>Run after the password was changed (by those commands, or when the switch asked for it), e.g. to save the configuration.</summary>
+    public string AfterPasswordChangeCommands { get; set; } = "";
 
     /// <summary>Staged deployment, step 1: download and install the image without rebooting.</summary>
     public string StageCommands { get; set; } = "";

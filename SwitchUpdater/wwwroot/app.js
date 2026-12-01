@@ -924,6 +924,10 @@ const PROFILE = [
   { help: "Fill in both to let this type stage firmware: a Stage only run downloads and installs it without rebooting, an Activate staged run reboots into it later. Leave empty if the switch can't install an image without rebooting." },
   { k: "stageCommands", label: "Stage commands", t: "area", hint: "Download and install the image, no reboot (e.g. CBS: boot system tftp://{tftp}/{firmware})." },
   { k: "activateCommands", label: "Activate commands", t: "area", hint: "The last command must make the switch reboot (e.g. CBS: reload)." },
+  { h: "Password change" },
+  { help: "Used when a New password is set (General). A switch that still accepts the old password gets the change commands, then a second login with the new password must work. Placeholders: {username} (the login) and {newpassword}; the password is masked in the logs." },
+  { k: "changePasswordCommands", label: "Change password commands", t: "area", hint: "E.g. CBS: configure terminal / username {username} password {newpassword} privilege 15 / end." },
+  { k: "afterPasswordChangeCommands", label: "After a password change", t: "area", hint: "Also run when the switch asked for a new password at login, e.g. copy running-config startup-config." },
   { h: "Session, backup and full update" },
   { k: "sessionInitCommands", label: "Session init commands", t: "area", hint: "Run after every login, e.g. to turn off paging." },
   { k: "backupCommands", label: "Backup commands", t: "area" },
@@ -980,7 +984,16 @@ function typeFormHtml() {
         <label class="inline" title="Save it encrypted on this server, so it survives restarts"><input type="checkbox" id="pw-remember"> Remember</label>
         <button type="button" id="setPwBtn">Set</button>
         <button type="button" id="forgetPwBtn" title="Clear the password from memory and from the saved passwords">Forget</button></div>
-        <div class="hint"><span class="cred-state" id="cred-type"></span></div></div>`;
+        <div class="hint"><span class="cred-state" id="cred-type"></span></div></div>
+        <div class="row"><label>New password</label><div style="display:flex;gap:8px;align-items:center">
+        <input type="password" id="newpw-type" autocomplete="off" placeholder="for expired passwords" style="flex:1">
+        <label class="inline" title="Save it encrypted on this server, so it survives restarts"><input type="checkbox" id="newpw-remember"> Remember</label>
+        <button type="button" id="setNewPwBtn">Set</button>
+        <button type="button" id="forgetNewPwBtn" title="Clear the new password">Forget</button>
+        <button type="button" id="promoteNewPwBtn" title="Once every switch has it: make the new password the password">Make it the password</button></div>
+        <div class="hint">Switches are logged in to with this one first, then with the password. A switch that still takes the
+          old password is changed to this one (Commands → Password change); one that says its password expired gets it too.
+          <span class="cred-state" id="newcred-type"></span></div></div>`;
       continue;
     }
     html += fieldHtml(f, "t-");
@@ -1353,6 +1366,27 @@ document.addEventListener("click", async e => {
     input.value = "";
     toast(remember ? "Password saved (encrypted)" : "Password set for this session");
   }
+  if (e.target.id === "setNewPwBtn" || e.target.id === "forgetNewPwBtn" || e.target.id === "promoteNewPwBtn") {
+    const t = draftTypes[curType];
+    if (!settings.types.some(x => x.key === t.key)) { toast("Save the type first", true); return; }
+    const input = $("#newpw-type");
+    try {
+      if (e.target.id === "setNewPwBtn") {
+        if (!input.value) { toast("Enter the new password first", true); return; }
+        const remember = $("#newpw-remember").checked;
+        await api("POST", "/api/credentials/new-password", { type: t.key, password: input.value, remember });
+        input.value = "";
+        toast(remember ? "New password saved (encrypted)" : "New password set for this session");
+      } else if (e.target.id === "forgetNewPwBtn") {
+        await api("POST", "/api/credentials/new-password", { type: t.key, password: "" });
+        toast("New password forgotten");
+      } else {
+        if (!confirm(`Make the new password the ${t.displayName || t.key} password? Do this once every switch of this type has the new password.`)) return;
+        await api("POST", "/api/credentials/promote", { type: t.key });
+        toast("The new password is now the password");
+      }
+    } catch (err) { toast(err.message, true); }
+  }
   if (e.target.id === "forgetPwBtn") {
     const t = draftTypes[curType];
     const live = state?.types.find(x => x.key === t.key);
@@ -1379,6 +1413,14 @@ function renderCredentialState() {
   el.className = "cred-state " + (live?.passwordSet ? "ok" : "missing");
   const saved = String(!!live?.passwordSaved);
   if (el.dataset.saved !== saved) { el.dataset.saved = saved; $("#pw-remember").checked = saved === "true"; }
+  const nel = $("#newcred-type");
+  if (!nel) return;
+  nel.textContent = live?.newPasswordSaved ? "New password saved on this server (encrypted)"
+    : live?.newPasswordSet ? "New password set for this session only" : "No new password set";
+  nel.className = "cred-state " + (live?.newPasswordSet ? "ok" : "");
+  $("#forgetNewPwBtn").disabled = $("#promoteNewPwBtn").disabled = !live?.newPasswordSet;
+  const nsaved = String(!!live?.newPasswordSaved);
+  if (nel.dataset.saved !== nsaved) { nel.dataset.saved = nsaved; $("#newpw-remember").checked = nsaved === "true"; }
 }
 
 async function loadFirmwareList() {

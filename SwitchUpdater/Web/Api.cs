@@ -14,6 +14,7 @@ public static class Api
     public record ListRequest(string Text);
     /// <summary><see cref="Remember"/>: also save the password (encrypted) so it survives restarts.</summary>
     public record Credential(string Type, string? Username, string Password, bool Remember = false);
+    public record NewPasswordRequest(string Type, string? Password, bool Remember = false);
     public record TypeRequest(string Type);
     public record RenameRequest(string Path, string NewName);
     public record VersionRequest(string Path, string? Version);
@@ -174,6 +175,11 @@ public static class Api
             return errors.Count == 0 ? Results.Ok() : Results.BadRequest(new { error = string.Join("; ", errors) });
         });
         api.MapPost("/credentials/forget", (TypeRequest req, AppState st) => { st.ForgetPassword(req.Type); return Results.Ok(); });
+        // The password given to switches whose password has expired (empty clears it); promote makes it the current one.
+        api.MapPost("/credentials/new-password", (NewPasswordRequest req, AppState st) =>
+            st.SetNewPassword(req.Type, req.Password ?? "", req.Remember) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
+        api.MapPost("/credentials/promote", (TypeRequest req, AppState st) =>
+            st.PromoteNewPassword(req.Type) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok());
 
         api.MapPut("/list", (ListRequest req, AppState st) =>
             st.ApplyList(req.Text) is { } err ? Results.BadRequest(new { error = err }) : Results.Ok(new { st.ListErrors }));
@@ -567,7 +573,8 @@ public static class Api
             listErrors = st.ListErrors,
             uiPasswordFromConfig = cfg["UiPassword"] is { Length: > 0 },
             listVersion = st.ListVersion,
-            types = st.Settings.Types.Select(t => new { t.Key, name = t.Name, passwordSet = t.Password.Length > 0, passwordSaved = st.IsPasswordSaved(t.Key), t.CanStage, t.CanIdentify }),
+            types = st.Settings.Types.Select(t => new { t.Key, name = t.Name, passwordSet = t.Password.Length > 0, passwordSaved = st.IsPasswordSaved(t.Key),
+                newPasswordSet = t.NewPassword.Length > 0, newPasswordSaved = st.IsNewPasswordSaved(t.Key), t.CanStage, t.CanIdentify }),
             counts = new
             {
                 total = list.Count,

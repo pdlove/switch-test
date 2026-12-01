@@ -54,7 +54,10 @@ public sealed class AppState
         {
             if (IsRunning) return "Settings cannot be changed while a run is in progress.";
             foreach (var t in incoming.Types)
+            {
                 t.Password = Settings.Profile(t.Key)?.Password ?? "";
+                t.NewPassword = Settings.Profile(t.Key)?.NewPassword ?? "";
+            }
             incoming.SwitchListText = Settings.SwitchListText;
             incoming.ScriptText = Settings.ScriptText;
             incoming.ScriptWaitForReboot = Settings.ScriptWaitForReboot;
@@ -63,7 +66,7 @@ public sealed class AppState
             bool listChanged = incoming.SubnetPrefixLength != Settings.SubnetPrefixLength || TypeNames(incoming) != TypeNames(Settings);
             Settings = incoming;
             Save();
-            if (_saved.RemoveWhere(k => Settings.Profile(k) is null) > 0)
+            if (_saved.RemoveWhere(k => Settings.Profile(k.Replace(PasswordVault.NewSuffix, "")) is null) > 0)
                 try { _vault.Retain(Settings.Types.Select(t => t.Key)); }
                 catch (Exception ex) { _log.LogError(ex, "Could not remove saved passwords of deleted types"); }
             if (tftpChanged) _tftp.Configure(Settings);
@@ -109,6 +112,41 @@ public sealed class AppState
         finally { ChangeTracker.Bump(); }
     }
 
+    public bool IsNewPasswordSaved(string type) => _saved.Contains(type + PasswordVault.NewSuffix);
+
+    /// <summary>
+    /// Sets (or with an empty password clears) the new password a switch gets when it says its password has expired.
+    /// With <paramref name="remember"/> it is saved encrypted. Returns an error message, or null.
+    /// </summary>
+    public string? SetNewPassword(string type, string password, bool remember)
+    {
+        if (Settings.Profile(type) is not { } p) return $"Unknown switch type '{type}'";
+        p.NewPassword = password;
+        var key = p.Key + PasswordVault.NewSuffix;
+        try
+        {
+            if (remember && password.Length > 0) { _vault.Save(key, password); _saved.Add(key); }
+            else if (_saved.Remove(key)) _vault.Forget(key);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not update the saved new password for {Type}", p.Key);
+            return $"The new password is set for this session, but could not be saved: {ex.Message}";
+        }
+        finally { ChangeTracker.Bump(); }
+    }
+
+    /// <summary>Once all switches are changed: the new password becomes the type's password (saved if either was).</summary>
+    public string? PromoteNewPassword(string type)
+    {
+        if (Settings.Profile(type) is not { } p) return $"Unknown switch type '{type}'";
+        if (p.NewPassword.Length == 0) return "No new password is set";
+        bool remember = IsPasswordSaved(p.Key) || IsNewPasswordSaved(p.Key);
+        var pw = p.NewPassword;
+        return SetCredentials(p.Key, null, pw, remember) ?? SetNewPassword(p.Key, "", false);
+    }
+
     /// <summary>Clears a type's password, from memory and from the saved passwords.</summary>
     public void ForgetPassword(string type)
     {
@@ -137,6 +175,8 @@ public sealed class AppState
             to.UpgradeCommands = from.UpgradeCommands;
             to.StageCommands = from.StageCommands;
             to.ActivateCommands = from.ActivateCommands;
+            to.ChangePasswordCommands = from.ChangePasswordCommands;
+            to.AfterPasswordChangeCommands = from.AfterPasswordChangeCommands;
             to.PromptAnswers = from.PromptAnswers;
             to.SwitchVariables = from.SwitchVariables;
             to.ConfigIgnorePattern = from.ConfigIgnorePattern;

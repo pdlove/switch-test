@@ -42,6 +42,15 @@
   "activateCommands": [
     "reload"
   ],
+  // New password (when the switch still accepts the old one); then save, so the change survives a reload.
+  "changePasswordCommands": [
+    "configure terminal",
+    "username {username} password {newpassword} privilege 15",
+    "end"
+  ],
+  "afterPasswordChangeCommands": [
+    "copy running-config startup-config"
+  ],
   "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror:|unrecognized|incomplete command|invalid)",
   "confirmResponse": "Y",

@@ -209,7 +209,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         }
         catch (Exception ex)
         {
-            e.Finish(SwitchStatus.Failed, ex is StepFailed ? ex.Message : $"{ex.GetType().Name}: {ex.Message}");
+            e.Finish(SwitchStatus.Failed, ex is StepFailed or LoginFailedException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
@@ -300,7 +300,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         }
         catch (Exception ex)
         {
-            e.Finish(SwitchStatus.Failed, ex is StepFailed ? ex.Message : $"{ex.GetType().Name}: {ex.Message}");
+            e.Finish(SwitchStatus.Failed, ex is StepFailed or LoginFailedException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
@@ -516,7 +516,13 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
     {
         if (profile is null && !e.AutoDetect)
             throw new StepFailed($"Switch type '{e.Type}' no longer exists (Switch types tab); apply the list again");
-        if (profile is null) return await DetectAsync(e, vars, timeout, ct);
+        if (profile is null)
+        {
+            var (ds, dp, dout) = await DetectAsync(e, vars, timeout, ct);
+            try { await EnsureNewPasswordAsync(ds, e, dp, vars, timeout, ct); }
+            catch { ds.Dispose(); throw; }
+            return (ds, dp, dout);
+        }
 
         SetTypeVars(e, profile, vars);
         var s = await ConnectWithRetryAsync(e, profile, ct);
@@ -525,6 +531,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             await RunInitAsync(s, profile, vars, timeout, ct);
             e.EnterStage(Stage.FetchingSwitchInformation);
             var output = await VerifyTypeAsync(s, e, profile, timeout, ct);
+            await EnsureNewPasswordAsync(s, e, profile, vars, timeout, ct);
             return (s, profile, output);
         }
         catch
@@ -532,6 +539,66 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             s.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// With a new password set for the type, makes sure the switch ends up with it: if it asked for a new password at
+    /// login, the after-change commands run (e.g. save the configuration); if it still accepted the old password, the
+    /// change-password commands run, then a second login with the new password must succeed.
+    /// </summary>
+    private async Task EnsureNewPasswordAsync(SshSession s, SwitchEntry e, TypeProfile profile, Dictionary<string, string> vars,
+        TimeSpan timeout, CancellationToken ct)
+    {
+        var newPw = profile.NewPassword;
+        if (newPw.Length == 0 || newPw == profile.Password || (s.UsedNewPassword && !s.PasswordChanged)) return;
+
+        var pv = new Dictionary<string, string>(vars) { ["username"] = profile.Username, ["newpassword"] = newPw };
+        string Mask(string text) =>
+            profile.Password.Length > 0 ? text.Replace(newPw, "********").Replace(profile.Password, "********") : text.Replace(newPw, "********");
+        async Task RunHiddenAsync(string commands, string what)
+        {
+            using (s.HideInTranscript(newPw))
+            {
+                foreach (var cmd in Commands(commands, pv))
+                {
+                    var output = await s.RunAsync(cmd, timeout, ct);
+                    if (FindError(output, profile) is { } err)
+                        throw new StepFailed($"{what} failed at '{Mask(cmd)}': {Mask(err)}");
+                }
+            }
+        }
+
+        if (s.PasswordChanged)
+        {
+            if (HasCommands(profile.AfterPasswordChangeCommands))
+            {
+                e.Info("Running the after-password-change commands");
+                await RunHiddenAsync(profile.AfterPasswordChangeCommands, "After the password change, a command");
+            }
+            return;
+        }
+
+        // Logged in with the old password: change it.
+        if (!HasCommands(profile.ChangePasswordCommands))
+            throw new StepFailed($"The switch still accepts the old password, and {profile.Name} has no password-change commands " +
+                                 "(Switch types → Commands). Add them, or forget the new password.");
+        e.Info($"The switch still has the old password; changing the password of '{profile.Username}' to the new password");
+        await RunHiddenAsync(profile.ChangePasswordCommands, "Changing the password");
+        if (HasCommands(profile.AfterPasswordChangeCommands))
+            await RunHiddenAsync(profile.AfterPasswordChangeCommands, "After the password change, a command");
+
+        // Check it with a second login (this session stays open, so nothing is lost if the change didn't work).
+        e.Info("Checking the new password with a second login");
+        try
+        {
+            using var check = await SshSession.OpenWithNewPasswordAsync(e, profile, ConnectTimeout, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new StepFailed($"After changing the password, logging in with the new password failed ({ex.Message}). " +
+                                 "The switch probably still has the old password: check the password-change commands on one switch.");
+        }
+        e.Info("The new password works on this switch");
     }
 
     /// <summary>
@@ -561,6 +628,10 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             try
             {
                 s = await ConnectWithRetryAsync(e, group.First(), ct);
+            }
+            catch (PasswordChangeException ex)
+            {
+                throw new StepFailed($"{ex.Message} (while detecting the type with {names}'s login)");
             }
             catch (LoginFailedException ex)
             {

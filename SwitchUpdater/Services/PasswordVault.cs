@@ -7,7 +7,7 @@ namespace SwitchUpdater.Services;
 /// <summary>
 /// Switch passwords the user chose to save ("Remember"). They are encrypted with ASP.NET Core Data Protection
 /// and stored in settings.db (table saved_passwords, one row per switch type). The encryption keys live in
-/// the data folder's "keys" directory: protected with DPAPI on Windows, owner-only file permissions elsewhere.
+/// the data folder's "keys" directory (a type's new password, for expired passwords, is stored as "{type}:new"): protected with DPAPI on Windows, owner-only file permissions elsewhere.
 /// Anyone who can read both settings.db and the keys folder as this user can recover the passwords.
 /// </summary>
 public sealed class PasswordVault(IDataProtectionProvider provider, ILogger<PasswordVault> log)
@@ -38,7 +38,9 @@ public sealed class PasswordVault(IDataProtectionProvider provider, ILogger<Pass
         return conn;
     }
 
-    /// <summary>Fills in the saved passwords of the given types. Returns the keys that had one.</summary>
+    public const string NewSuffix = ":new";
+
+    /// <summary>Fills in the saved passwords of the given types. Returns the keys that had one ("{type}:new" for new passwords).</summary>
     public HashSet<string> LoadInto(IEnumerable<TypeProfile> types)
     {
         var saved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -51,11 +53,14 @@ public sealed class PasswordVault(IDataProtectionProvider provider, ILogger<Pass
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
-                if (!byKey.TryGetValue(r.GetString(0), out var t)) continue;
+                var key = r.GetString(0);
+                bool isNew = key.EndsWith(NewSuffix, StringComparison.Ordinal);
+                if (!byKey.TryGetValue(isNew ? key[..^NewSuffix.Length] : key, out var t)) continue;
                 try
                 {
-                    t.Password = _protector.Unprotect(r.GetString(1));
-                    saved.Add(t.Key);
+                    var pw = _protector.Unprotect(r.GetString(1));
+                    if (isNew) t.NewPassword = pw; else t.Password = pw;
+                    saved.Add(isNew ? t.Key + NewSuffix : t.Key);
                 }
                 catch (System.Security.Cryptography.CryptographicException ex)
                 {
@@ -100,7 +105,8 @@ public sealed class PasswordVault(IDataProtectionProvider provider, ILogger<Pass
         {
             cmd.CommandText = "SELECT type FROM saved_passwords";
             using var r = cmd.ExecuteReader();
-            while (r.Read()) if (!keep.Contains(r.GetString(0))) gone.Add(r.GetString(0));
+            while (r.Read())
+                if (r.GetString(0) is var k && !keep.Contains(k.EndsWith(NewSuffix, StringComparison.Ordinal) ? k[..^NewSuffix.Length] : k)) gone.Add(k);
         }
         foreach (var k in gone) Forget(k);
     }

@@ -48,6 +48,16 @@
   "activateCommands": [
     "reload"
   ],
+  // New password (when the switch still accepts the old one): CLI guide, username (Global Configuration).
+  // Password aging applies to privilege 15 users only. Then save, so the change survives the reload.
+  "changePasswordCommands": [
+    "configure terminal",
+    "username {username} privilege 15 algorithm-type sha256 secret {newpassword}",
+    "end"
+  ],
+  "afterPasswordChangeCommands": [
+    "copy running-config startup-config"
+  ],
   "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror\\b|unrecognized|incomplete command|invalid)",
   "confirmResponse": "y",
