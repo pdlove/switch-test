@@ -125,7 +125,7 @@ table.grid tbody tr:last-child td { border-bottom: 0; }
 table.grid td.msg { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 table.grid td.num { font-variant-numeric: tabular-nums; }
 table.compact td, table.compact th { padding: 6px 8px; }
-.stage-col { min-width: 210px; }
+.stage-col { min-width: 160px; }
 
 .pill {
   display: inline-block; padding: 2px 8px; border-radius: 4px;
@@ -283,3 +283,38 @@ label.button.primary { background: var(--accent); border-color: var(--accent); c
 .diff-hunk td { background: var(--hover); color: var(--muted); padding: 2px 8px; }
 .diff-add-text { color: var(--st-success); font-weight: 600; }
 .diff-del-text { color: var(--st-failed); font-weight: 600; }
+
+/* ---------- last activity ---------- */
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--st-pending); vertical-align: middle; }
+.dot.Success { background: var(--st-success); }
+.dot.Warning { background: var(--st-warning); }
+.dot.Failed { background: var(--st-failed); }
+.dot.Cancelled { background: var(--st-cancelled); }
+
+/* ---------- compare ---------- */
+#cmpAllShown { margin-top: 10px; }
+.cmp-row { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 8px; }
+.cmp-label { width: 110px; flex: none; color: var(--muted); padding-top: 3px; }
+.cmp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px;
+        border: 1px solid var(--border); font-size: 12px; cursor: pointer; background: var(--card); }
+.chip:hover { background: var(--hover); }
+.chip.base { cursor: default; border-color: var(--accent); background: var(--selected); }
+.chip-x { border: 0; background: none; padding: 0 4px; font-size: 14px; line-height: 1; color: var(--muted); }
+.cmp-actions { white-space: nowrap; }
+.cmp-actions .link { font-size: 12px; color: var(--accent); padding: 0 4px; }
+.cmp-result { border-top: 1px solid var(--border); padding: 8px 0; }
+.cmp-head { cursor: pointer; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cmp-result .diff { margin-top: 8px; }
+
+/* ---------- templates ---------- */
+#tplTable td { white-space: normal; vertical-align: middle; }
+#tplTable input[type=text] { width: 100%; min-width: 180px; font-size: 12px; padding: 4px 6px; }
+
+/* ---------- switch type subtabs ---------- */
+.subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 14px; max-width: 920px; }
+.subtabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 16px; color: var(--muted); }
+.subtabs button:hover { color: var(--text); background: none; }
+.subtabs button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
+#tplList table { margin-top: 6px; }
+#tplList .link { font-size: 12px; color: var(--accent); }

@@ -51,9 +51,11 @@
   "configIgnorePattern": "",
   "errorPattern": "(?im)(^\\s*% |\\bfail(ed|ure)?\\b|\\berror\\b|unrecognized|incomplete command|invalid)",
   "confirmResponse": "y",
-  // After the copy the switch offers to reboot: say no (the reload happens separately, or later when staging).
-  // "reload" asks "Proceed with reload? [confirm]".
+  // After the copy, the switch asks "Boot from this image the next time you reload the switch? (y/n)" and waits for
+  // Enter after the answer: yes (staging then only needs "reload"). Some firmware offers to reboot at once: say no
+  // (the reload happens separately, or later when staging). "reload" asks "Proceed with reload? [confirm]".
   "promptAnswers": [
+    "Boot from this image the next time you reload.*\\(y/n\\) => y{enter}",
     "reboot now\\? *\\(y/n\\) => n{enter}",
     "\\[confirm\\] => y{enter}"
   ]

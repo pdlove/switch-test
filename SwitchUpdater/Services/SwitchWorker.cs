@@ -15,7 +15,7 @@ namespace SwitchUpdater.Services;
 /// </summary>
 /// <param name="firmwareVersions">Version each firmware file installs (Firmware tab); the switch's target version.</param>
 public sealed class SwitchWorker(AppSettings settings, string runLogFolder, TftpServer? tftp,
-    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null)
+    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null, ConfigTemplates? templates = null)
 {
     private sealed class StepFailed(string message) : Exception(message);
 
@@ -77,7 +77,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             // --- Starting + Fetching Switch Information: login, type (checked or detected), hostname ---
             (s, profile, var identifyOutput) = await ConnectAndIdentifyAsync(e, profile, vars, cmdTimeout, ct);
 
-            if (e.Hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is not null)
+            if (LearnHostname(e, s, identifyOutput, profile, vars) is not null)
             {
                 name = e.Name;
                 if (expectation is not null) expectation.SwitchName = name;
@@ -249,7 +249,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                 vars["tftp"] = LocalAddressToward(await ResolveAsync(e.Host, ct)) ?? "";
 
             (s, profile, var identifyOutput) = await ConnectAndIdentifyAsync(e, profile, vars, cmdTimeout, ct);
-            if (e.Hostname.Length == 0 && LearnHostname(e, s, identifyOutput, profile, vars) is not null)
+            if (LearnHostname(e, s, identifyOutput, profile, vars) is not null)
                 name = e.Name;
             vars["backupfile"] = Expand(profile.BackupFileName, vars);
             await ReadSwitchVariablesAsync(s, e, profile, vars, cmdTimeout, ct);
@@ -429,6 +429,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         if (archive?.TryAddFile(e, profile.Key, profile.ConfigIgnorePattern, path) is not { } stored) return;
         var v = stored.Version;
         e.ConfigVersionId = v.Id;
+        e.TemplateResult = templates?.TryCheck(e, profile, stored.Content) ?? "";
         if (stored.Previous is not { } prev)
         {
             e.ConfigChange = "first backup";
@@ -656,7 +657,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             : $"Expected {profile.Name} but '{profile.IdentifyCommand}' output did not match{who}");
     }
 
-    /// <summary>Reads the hostname on first connection; updates the entry's name (unless the list gave one) and the vars.</summary>
+    /// <summary>Reads the hostname on every connection; updates the entry's name (unless the list gave one) and the vars.</summary>
     private static string? LearnHostname(SwitchEntry e, SshSession s, string? identifyOutput, TypeProfile profile, Dictionary<string, string> vars)
     {
         var hostname = ReadHostname(identifyOutput, profile, s);
@@ -665,7 +666,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
             e.Info("Could not determine the hostname");
             return null;
         }
-        e.Info($"Hostname: {hostname}");
+        e.Info(e.Hostname.Length > 0 && e.Hostname != hostname ? $"Hostname: {hostname} (was {e.Hostname})" : $"Hostname: {hostname}");
         e.Hostname = hostname;
         if (!e.NameFromList) e.Name = hostname;
         vars["name"] = SafeFileName(e.Name);

@@ -28,11 +28,13 @@ public sealed class AppState
     private readonly HashSet<string> _saved = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConfigArchive _archive;
+    private readonly ConfigTemplates _templates;
 
-    public AppState(TftpServer tftp, PasswordVault vault, ConfigArchive archive, ILogger<AppState> log)
+    public AppState(TftpServer tftp, PasswordVault vault, ConfigArchive archive, ConfigTemplates templates, ILogger<AppState> log)
     {
         _tftp = tftp;
         _archive = archive;
+        _templates = templates;
         _vault = vault;
         _log = log;
         Settings = AppSettings.Load();
@@ -169,6 +171,11 @@ public sealed class AppState
     {
         Settings.SwitchListText = text;
         var (entries, errors) = SwitchListParser.Parse(text, Settings.SubnetPrefixLength, Settings);
+        Dictionary<string, SettingsStore.SwitchState> states;
+        try { states = new SettingsStore(AppSettings.DatabasePath).LoadSwitchStates(); }
+        catch (Exception ex) { _log.LogError(ex, "Could not read saved switch information"); states = []; }
+        foreach (var e in entries)
+            if (states.TryGetValue(e.HostKey, out var st)) Restore(e, st);
         var staged = LoadStaged();
         foreach (var e in entries)
             if (staged.TryGetValue(e.HostKey, out var st))
@@ -182,6 +189,40 @@ public sealed class AppState
             ? $"{entries.Count} switches in {entries.Select(e => e.Subnet).Distinct().Count()} subnets."
             : string.Join('\n', errors);
         ChangeTracker.Bump();
+    }
+
+    /// <summary>Puts back what was learned about a switch before the list was (re)parsed or the program restarted.</summary>
+    private static void Restore(SwitchEntry e, SettingsStore.SwitchState st)
+    {
+        e.Hostname = st.Hostname;
+        if (!e.NameFromList && st.Hostname.Length > 0) e.Name = st.Hostname;
+        e.Model = st.Model;
+        if (e.AutoDetect) e.Type = st.Type; // shown as "auto → type"; still detected again on every connection
+        e.KnownVersion = st.Version;
+        e.LastAction = st.LastAction;
+        e.LastStatus = Enum.TryParse<SwitchStatus>(st.LastStatus, out var s) ? s : null;
+        e.LastMessage = st.LastMessage;
+        e.LastActivityAt = st.LastActivity;
+    }
+
+    private readonly object _stateLock = new();
+
+    /// <summary>Called when a run is done with a switch: records its name, version and this activity, in memory and in settings.db.</summary>
+    private void RememberSwitch(SwitchEntry e, string action)
+    {
+        if (e.StartedAt is null) return; // never started (stopped before its turn)
+        var version = e.VersionAfter.Length > 0 ? e.VersionAfter : e.VersionBefore;
+        if (version.Length > 0) e.KnownVersion = version;
+        e.LastAction = action;
+        e.LastStatus = e.Status;
+        e.LastMessage = e.Message;
+        e.LastActivityAt = e.FinishedAt ?? DateTime.Now;
+        var state = new SettingsStore.SwitchState(e.Hostname, e.Model, e.Type, e.KnownVersion, action, e.Status.ToString(), e.Message, e.LastActivityAt);
+        lock (_stateLock)
+        {
+            try { new SettingsStore(AppSettings.DatabasePath).SaveSwitchState(e.HostKey, state); }
+            catch (Exception ex) { _log.LogError(ex, "Could not save information about {Host}", e.HostText); }
+        }
     }
 
     private Dictionary<string, (string Firmware, DateTime StagedAt)> LoadStaged()
@@ -331,7 +372,7 @@ public sealed class AppState
         LastError = "";
         Dictionary<string, string> versions;
         lock (_fwVersions) versions = new(_fwVersions, StringComparer.OrdinalIgnoreCase); // fixed for the whole run
-        var runner = new UpdateRunner(Settings, _tftp, script, versions, _archive);
+        var runner = new UpdateRunner(Settings, _tftp, script, versions, _archive, RememberSwitch, _templates);
         LastRunFolder = runner.RunLogFolder;
         ChangeTracker.Bump();
 

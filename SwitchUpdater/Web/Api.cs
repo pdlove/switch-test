@@ -17,6 +17,11 @@ public static class Api
     public record TypeRequest(string Type);
     public record RenameRequest(string Path, string NewName);
     public record VersionRequest(string Path, string? Version);
+    /// <summary>A config to compare: an archived backup (VersionId) or a file's text (Text, with Name as its label).</summary>
+    public record CompareSource(long? VersionId, string? Text, string? Name);
+    public record CompareRequest(CompareSource? Baseline, List<CompareSource>? Targets, string? Ignore, bool Full);
+    /// <summary>Content null keeps the current template text (to change only the options); NewName renames it.</summary>
+    public record TemplateRequest(string? FileName, string? Content, string? Ignore, bool ExtraOk, bool IsDefault, string? NewName);
     /// <summary><see cref="Ids"/> null = all switches; otherwise only the selected ones.</summary>
     public record StartRequest(List<Credential>? Credentials, List<int>? Ids);
     public record IdsRequest(List<int>? Ids);
@@ -306,13 +311,47 @@ public static class Api
 
     private static void MapConfigs(RouteGroupBuilder api)
     {
-        api.MapGet("/configs", (ConfigArchive ar) => Results.Json(ar.Switches(), Json));
+        api.MapGet("/configs", (ConfigArchive ar, ConfigTemplates tpl, AppState st) =>
+        {
+            return Results.Json(ar.Switches().Select(s =>
+            {
+                object? template = null;
+                var t = tpl.For(s.Type, Assigned(st, s.Switch), out var missingName);
+                if (missingName is not null)
+                    template = new { name = missingName, missing = 0, extra = 0, compliant = false, summary = $"template '{missingName}' not found" };
+                else if (t is not null && ar.Get(s.LastId) is { } last)
+                {
+                    var r = ConfigTemplates.Check(t, last.Content, Values(st, last.Version), st.Settings.Profile(s.Type)?.ConfigIgnorePattern);
+                    template = new { name = t.Name, r.Missing, r.Extra, r.Compliant, summary = ConfigTemplates.Summary(r, t.ExtraOk) };
+                }
+                return new
+                {
+                    s.Switch, s.Name, s.Hostname, s.Host, s.Type, s.Versions, s.LastAt, s.LastAdded, s.LastRemoved, s.LastPreviousId,
+                    s.LastChangedAt, s.LastId, template,
+                };
+            }), Json);
+        });
+
+        MapTemplates(api);
         api.MapGet("/configs/versions", (string @switch, ConfigArchive ar) => Results.Json(ar.Versions(@switch), Json));
 
         // Diff of version "to" against "from" (default: the version before it). full=true returns every line, not just hunks.
-        api.MapGet("/configs/diff", (long to, long? from, bool? full, ConfigArchive ar, AppState st) =>
+        api.MapGet("/configs/diff", (long to, long? from, bool? full, bool? template, string? templateName, ConfigArchive ar, ConfigTemplates tpl, AppState st) =>
         {
             if (ar.Get(to) is not { } newer) return Results.NotFound(new { error = "No such version" });
+            if (template == true || templateName is not null)
+            {
+                var t = templateName is not null ? tpl.Get(newer.Version.Type, templateName) : tpl.For(newer.Version.Type, Assigned(st, newer.Version.Switch), out _);
+                if (t is null) return Results.NotFound(new { error = "No such template for this switch type" });
+                var r = ConfigTemplates.Check(t, newer.Content, Values(st, newer.Version), st.Settings.Profile(newer.Version.Type)?.ConfigIgnorePattern);
+                return Results.Json(new
+                {
+                    from = (object?)null, to = newer.Version, template = new { t.Name, t.FileName, t.ExtraOk, t.IsDefault, t.UpdatedAt },
+                    added = r.Extra, removed = r.Missing, r.Compliant, summary = ConfigTemplates.Summary(r, t.ExtraOk),
+                    ignoredLines = r.Ignored, ignorePattern = string.Join(" | ", new[] { st.Settings.Profile(newer.Version.Type)?.ConfigIgnorePattern, t.Ignore }.Where(x => !string.IsNullOrWhiteSpace(x))),
+                    hunks = full == true ? [new LineDiff.Hunk(1, 1, r.Lines)] : LineDiff.Hunks(r.Lines),
+                }, Json);
+            }
             var fromId = from ?? newer.Version.PreviousId;
             (ConfigArchive.Version Version, string Content)? older = fromId is { } f ? ar.Get(f) : null;
             if (fromId is not null && older is null) return Results.NotFound(new { error = "No such version" });
@@ -331,9 +370,128 @@ public static class Api
             }, Json);
         });
 
+        // One baseline against one or more other configs (archived backups of any switch, or uploaded files).
+        api.MapPost("/configs/compare", (CompareRequest req, ConfigArchive ar, AppState st) =>
+        {
+            if (req.Baseline is null || req.Targets is not { Count: > 0 }) return Results.BadRequest(new { error = "Choose a baseline and at least one config to compare with it" });
+            if (req.Targets.Count > 200) return Results.BadRequest(new { error = "Compare at most 200 configs at once" });
+            System.Text.RegularExpressions.Regex? extra = null;
+            if (!string.IsNullOrWhiteSpace(req.Ignore))
+            {
+                try { extra = new System.Text.RegularExpressions.Regex(req.Ignore, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)); }
+                catch (ArgumentException ex) { return Results.BadRequest(new { error = $"Invalid ignore regex: {ex.Message}" }); }
+            }
+
+            (string Label, List<string> Lines, int Ignored)? Load(CompareSource s)
+            {
+                string content, label, typeIgnore = "";
+                if (s.VersionId is { } id)
+                {
+                    if (ar.Get(id) is not { } v) return null;
+                    content = v.Content;
+                    label = $"{v.Version.Name} ({v.Version.Host}), {v.Version.ReceivedAt:g}";
+                    typeIgnore = st.Settings.Profile(v.Version.Type)?.ConfigIgnorePattern ?? "";
+                }
+                else if (s.Text is not null)
+                {
+                    if (s.Text.Length > 16 << 20) return null;
+                    content = s.Text;
+                    label = string.IsNullOrWhiteSpace(s.Name) ? "uploaded file" : s.Name.Trim();
+                }
+                else return null;
+                var all = ConfigArchive.Lines(content, null);
+                var kept = ConfigArchive.Lines(content, typeIgnore);
+                if (extra is not null) kept = kept.Where(l => !extra.IsMatch(l)).ToList();
+                return (label, kept, all.Count - kept.Count);
+            }
+
+            if (Load(req.Baseline) is not { } baseline) return Results.BadRequest(new { error = "The baseline could not be read" });
+            var results = new List<object>();
+            foreach (var t in req.Targets)
+            {
+                if (Load(t) is not { } target)
+                {
+                    results.Add(new { label = t.Name ?? $"version {t.VersionId}", error = "Could not be read" });
+                    continue;
+                }
+                var diff = LineDiff.Compare(baseline.Lines, target.Lines);
+                int added = diff.Count(l => l.Kind == LineDiff.Kind.Added), removed = diff.Count(l => l.Kind == LineDiff.Kind.Removed);
+                results.Add(new
+                {
+                    label = target.Label, added, removed, identical = added + removed == 0, ignoredLines = target.Ignored,
+                    hunks = req.Full ? [new LineDiff.Hunk(1, 1, diff)] : LineDiff.Hunks(diff),
+                });
+            }
+            return Results.Json(new { baseline = new { label = baseline.Label, ignoredLines = baseline.Ignored }, results }, Json);
+        });
+
         api.MapGet("/configs/raw/{id:long}", (long id, ConfigArchive ar) =>
             ar.Get(id) is { } v
                 ? Results.File(System.Text.Encoding.UTF8.GetBytes(v.Content), "text/plain; charset=utf-8", v.Version.File)
+                : Results.NotFound());
+    }
+
+    /// <summary>What a template's {hostname}, {name}, {host} and {model} become for the switch a backup came from.</summary>
+    private static ConfigTemplates.SwitchValues Values(AppState st, ConfigArchive.Version v) =>
+        new(v.Hostname, v.Name, v.Host, st.Switches.FirstOrDefault(e => string.Equals(e.HostKey, v.Switch, StringComparison.OrdinalIgnoreCase))?.Model ?? "");
+
+    /// <summary>The template named for a switch in the switch list (null: its type's default).</summary>
+    private static string? Assigned(AppState st, string switchKey) =>
+        st.Switches.FirstOrDefault(e => string.Equals(e.HostKey, switchKey, StringComparison.OrdinalIgnoreCase))?.Template is { Length: > 0 } n ? n : null;
+
+    // ---------------- config templates (named, per switch type, one default) ----------------
+
+    private static void MapTemplates(RouteGroupBuilder api)
+    {
+        // A type's templates, each with how many switches use it and how many of those match.
+        api.MapGet("/templates/{type}", (string type, ConfigTemplates tpl, ConfigArchive ar, AppState st) =>
+        {
+            if (st.Settings.Profile(type) is not { } p) return Results.NotFound(new { error = $"Unknown switch type '{type}'" });
+            var templates = tpl.List(p.Key);
+            var usage = templates.ToDictionary(t => t.Name, _ => (Checked: 0, Compliant: 0), StringComparer.OrdinalIgnoreCase);
+            foreach (var s in ar.Switches().Where(s => string.Equals(s.Type, p.Key, StringComparison.OrdinalIgnoreCase)))
+                if (tpl.For(p.Key, Assigned(st, s.Switch), out _) is { } t && ar.Get(s.LastId) is { } last)
+                {
+                    var u = usage[t.Name];
+                    usage[t.Name] = (u.Checked + 1, u.Compliant + (ConfigTemplates.Check(t, last.Content, Values(st, last.Version), p.ConfigIgnorePattern).Compliant ? 1 : 0));
+                }
+            var assignedInList = st.Switches.Where(e => e.Type == p.Key && e.Template.Length > 0).GroupBy(e => e.Template, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            return Results.Json(templates.Select(t => new
+            {
+                t.Name, t.FileName, lines = t.LineCount, t.Ignore, t.ExtraOk, t.IsDefault, t.UpdatedAt,
+                @checked = usage[t.Name].Checked, compliant = usage[t.Name].Compliant,
+                listed = assignedInList.GetValueOrDefault(t.Name),
+            }), Json);
+        });
+
+        api.MapPut("/templates/{type}/{name}", (string type, string name, TemplateRequest req, ConfigTemplates tpl, AppState st) =>
+        {
+            if (st.Settings.Profile(type) is not { } p) return Results.NotFound(new { error = $"Unknown switch type '{type}'" });
+            name = name.Trim();
+            var newName = string.IsNullOrWhiteSpace(req.NewName) ? name : req.NewName.Trim();
+            if (ConfigTemplates.CheckName(newName) is { } badName) return Results.BadRequest(new { error = badName });
+            var current = tpl.Get(p.Key, name);
+            if (!string.Equals(newName, name, StringComparison.OrdinalIgnoreCase) && tpl.Get(p.Key, newName) is not null)
+                return Results.Conflict(new { error = $"{p.Name} already has a template named '{newName}'" });
+            var content = req.Content ?? current?.Content;
+            if (content is null) return Results.BadRequest(new { error = "Upload a template file first" });
+            if (content.Length > 4 << 20) return Results.BadRequest(new { error = "The template is over 4 MB" });
+            var ignore = req.Ignore?.Trim() ?? "";
+            if (ignore.Length > 0)
+                try { _ = new System.Text.RegularExpressions.Regex(ignore); }
+                catch (ArgumentException ex) { return Results.BadRequest(new { error = $"Invalid ignore regex: {ex.Message}" }); }
+            var fileName = req.Content is null ? current!.FileName : string.IsNullOrWhiteSpace(req.FileName) ? $"{newName}.cfg" : req.FileName.Trim();
+            tpl.Save(new ConfigTemplates.Template(p.Key, newName, fileName, content.Replace("\r\n", "\n"), ignore, req.ExtraOk,
+                req.IsDefault, req.Content is null ? current!.UpdatedAt : DateTime.Now), current is null ? null : name);
+            return Results.Ok();
+        });
+
+        api.MapDelete("/templates/{type}/{name}", (string type, string name, ConfigTemplates tpl) => { tpl.Delete(type, name); return Results.Ok(); });
+
+        api.MapGet("/templates/{type}/{name}/raw", (string type, string name, ConfigTemplates tpl) =>
+            tpl.Get(type, name) is { } t
+                ? Results.File(System.Text.Encoding.UTF8.GetBytes(t.Content), "text/plain; charset=utf-8", t.FileName)
                 : Results.NotFound());
     }
 
@@ -439,7 +597,8 @@ public static class Api
             switches = list.Select(e => new
             {
                 e.Id, e.Name, e.Hostname, host = e.HostText, type = e.Type, typeText = st.Settings.TypeText(e), e.AutoDetect, e.Subnet,
-                e.StagedFirmware, e.StagedAt, e.ConfigChange, e.ConfigVersionId, hostKey = e.HostKey,
+                e.StagedFirmware, e.StagedAt, e.ConfigChange, e.ConfigVersionId, hostKey = e.HostKey, e.TemplateResult,
+                e.KnownVersion, e.LastAction, e.LastStatus, e.LastMessage, e.LastActivityAt,
                 e.Status, e.Stage, stageText = e.Stage.Text(), e.Message, e.Progress, e.TransferBytes, e.TransferTotal,
                 e.VersionBefore, e.VersionAfter, e.Model, e.Elapsed, e.SshUser, e.SshServerVersion, e.SshHostKey,
                 e.SshConnected, e.BackupFile, firmware = e.FirmwareUsed,

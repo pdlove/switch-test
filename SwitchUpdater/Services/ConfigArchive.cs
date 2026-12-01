@@ -22,10 +22,10 @@ public sealed class ConfigArchive(ILogger<ConfigArchive> log)
         DateTime ReceivedAt, string File, int Added, int Removed, long? PreviousId, long Size);
 
     public sealed record SwitchSummary(string Switch, string Name, string Hostname, string Host, string Type,
-        int Versions, DateTime LastAt, int LastAdded, int LastRemoved, long? LastPreviousId, DateTime? LastChangedAt);
+        int Versions, DateTime LastAt, int LastAdded, int LastRemoved, long? LastPreviousId, DateTime? LastChangedAt, long LastId);
 
     /// <summary>Result of storing a backup: the new version and its change against the switch's previous one.</summary>
-    public sealed record Stored(Version Version, Version? Previous);
+    public sealed record Stored(Version Version, Version? Previous, string Content);
 
     private SqliteConnection Open()
     {
@@ -124,7 +124,7 @@ public sealed class ConfigArchive(ILogger<ConfigArchive> log)
             }
             tx.Commit();
             var v = new Version(id, e.HostKey, e.Name, e.Hostname, e.HostText, typeKey, now, fileName, added, removed, previous?.Id, bytes.LongLength);
-            return new Stored(v, previous);
+            return new Stored(v, previous, content);
         }
     }
 
@@ -143,7 +143,7 @@ public sealed class ConfigArchive(ILogger<ConfigArchive> log)
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 SELECT v.switch, v.name, v.hostname, v.host, v.type, c.n, v.received_at, v.added, v.removed, v.previous_id,
-                       (SELECT MAX(received_at) FROM config_versions x WHERE x.switch = v.switch AND (x.added > 0 OR x.removed > 0))
+                       (SELECT MAX(received_at) FROM config_versions x WHERE x.switch = v.switch AND (x.added > 0 OR x.removed > 0)), v.id
                 FROM config_versions v
                 JOIN (SELECT switch, COUNT(*) AS n, MAX(id) AS last FROM config_versions GROUP BY switch) c ON c.last = v.id
                 ORDER BY v.name COLLATE NOCASE
@@ -153,7 +153,7 @@ public sealed class ConfigArchive(ILogger<ConfigArchive> log)
             while (r.Read())
                 list.Add(new SwitchSummary(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetInt32(5),
                     ParseDate(r.GetString(6)), r.GetInt32(7), r.GetInt32(8), r.IsDBNull(9) ? null : r.GetInt64(9),
-                    r.IsDBNull(10) ? null : ParseDate(r.GetString(10))));
+                    r.IsDBNull(10) ? null : ParseDate(r.GetString(10)), r.GetInt64(11)));
             return list;
         }
     }

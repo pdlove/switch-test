@@ -79,6 +79,29 @@ backup folder as before. Each new version is compared with the switch's previous
 - **Ignore in config diffs** (Switch types → Advanced) leaves out lines that change on every save, so they don't show up as changes.
   FortiSwitch ignores `^#conf_file_ver=` by default (after "Restore default commands and patterns" on an existing installation).
 
+**Templates (golden configs):** each switch type can have several named reference configurations, one of them the default
+(Switch types → a type → **Templates**). Every switch's newest backup is checked against its template: the one named in the switch list's
+6th column, otherwise its type's default.
+- the result is **missing** lines (in the template, not on the switch) and **extra** lines (on the switch, not in the template).
+  Tick **Extra lines OK** for a template that only lists what must be present.
+- in a template, `{hostname}`, `{name}`, `{host}` and `{model}` are filled in per switch, and `{*}` matches any text, e.g.
+  `hostname {hostname}` or ` ip address {*}`. Each template also has its own "ignore lines matching" regex.
+- results show on the Run tab after each backup ("template: 1 missing"), on the Configs tab per switch (✓ access, or "access: 1 missing"),
+  and per template on the Templates subtab ("3 of 4 match"). On the Configs tab, **compared with** can show a backup against any
+  of its type's templates.
+- **Add template…** uploads a file and asks for its name; templates can be replaced, renamed, downloaded, deleted, and made the default.
+  The first template of a type is its default; deleting the default makes another one the default. A switch that names a template that
+  doesn't exist is reported as such, not checked against the default.
+
+**Compare configs** (top of the Configs tab) compares one baseline with one or more other configs at once:
+- add backups with **baseline** / **+ compare** in a switch's history, **Compare latest of listed switches** (the newest backup of every
+  switch the filter shows, e.g. all `access-` switches), or **Add files…** from your computer, such as a template.
+  Uploaded files are only compared, not stored. The first config added is the baseline; click another one to make it the baseline.
+- each config is listed against the baseline as **+added −removed** or **identical**, and opens to its diff
+  (`−` lines are only in the baseline, `+` lines only in the other config). **Whole config** shows complete files.
+- **ignore lines matching** hides lines that are expected to differ between switches, e.g. `^hostname|ip address`.
+  Each switch type's "ignore in config diffs" regex also applies.
+
 For a backup-only run, untick Upgrade, Pre-cmds and Post-cmds on the Run tab and keep Backup ticked.
 The archive needs the built-in TFTP server (with an external TFTP server the files never reach this program).
 Configurations contain secrets such as password hashes and SNMP communities: protect the data folder, and its backups, accordingly.
@@ -115,7 +138,7 @@ Tick switches, then **Run script on N selected…**.
 2. **Fetching Switch Information**:
    - type check: a switch listed with the wrong type is refused (the message says which type it looks like)
    - `auto` switches: the type is detected instead (see Switch types)
-   - hostname, read on first connection
+   - hostname, read on every connection (a renamed switch gets its new name)
    - current version
    - if the switch already runs the target version, the upgrade and the pre/post-update commands are skipped
 3. **Backing Up Configuration**: backup commands; with the built-in TFTP server, the file must actually arrive
@@ -153,7 +176,9 @@ These commands come from the vendors' CLI references and were checked against si
 try a stage and an activate on one switch of each kind before a wide rollout.
 
 ## Switch types
-Everything vendor-specific is on the **Switch types** tab: login, firmware, how to recognise the switch, and the commands.
+Everything vendor-specific is on the **Switch types** tab. Each type has three subtabs:
+**General** (name, login, firmware, how to recognise the switch, and Test on a switch), **Commands** (pre/post-update, staging,
+backup and upgrade commands, prompts and errors) and **Templates** (config templates and what to ignore when comparing configs).
 - **New type…** starts blank, as a copy of an existing type, or from built-in defaults. Give it a name and a key (the word used in the switch list).
   Other names (aliases) can also be accepted in the list.
 - **Test on a switch** logs in with the type's settings (saved or not) and runs only the session init, identify and version commands.
@@ -161,9 +186,10 @@ Everything vendor-specific is on the **Switch types** tab: login, firmware, how 
 - **Detection:** switches listed as `auto` (or with no type) are matched against each type's identify regex, in the order of the list
   (use ↑/↓ to change it). One login is made per username/password/port in use; a rejected login just moves on to the next type.
   Starting a run with `auto` switches asks for the passwords of all detectable types.
-- **Answers to specific prompts** (Advanced): one `regex => answer` per line, checked before the generic (y/n) answer;
-  `{enter}` sends Enter. The CBS220 uses it to answer **n** to "Do you want to reboot now? (y/n)" after copying firmware,
-  and to confirm `reload`'s `[confirm]`.
+- **Answers to specific prompts** (Commands): one `regex => answer` per line, checked before the generic (y/n) answer;
+  `{enter}` sends Enter. The CBS220 uses it to answer **y** + Enter to "Boot from this image the next time you reload
+  the switch? (y/n)" after copying firmware (and **n** to a "reboot now? (y/n)" offer), and to confirm `reload`'s `[confirm]`.
+  If the switch doesn't react to an answer sent without Enter (no new line within a few seconds), Enter is pressed.
 - **Placeholders read from the switch:** one `name: command => regex` per line. After the switch is identified, the command runs
   and the regex's first group becomes `{name}` in all commands. The CBS220 uses
   `inactiveimage: show bootvar => …Not active` to copy firmware into the image slot that isn't running.
@@ -203,7 +229,7 @@ which starts from an existing or built-in type, so only the differences are need
 
 ## Switch list
 ```
-# host[:port], type, name, firmware file, subnet
+# host[:port], type, name, firmware file, subnet, config template
 10.0.1.10, fortiswitch, , FSW_148F-v7-build0453-FORTINET.out
 10.0.1.20, cbs
 10.0.2.20, cbs, access-sw2, , building-B
@@ -212,6 +238,11 @@ which starts from an existing or built-in type, so only the differences are need
 ```
 - The type is a type's key, name or alias (e.g. `fortiswitch`, `forti`, `cbs`, `cisco`, `cbs220`). Without one, or with `auto`, it is detected.
 - Without a name, the switch's hostname is used.
+- The config template is one of the type's templates (by name); without one, the type's default template is used.
+- The list is only the text above: it is read again on every start and every Apply. What is learned from each switch
+  (hostname, model, detected type, last seen firmware version, and the last thing done to it with its result and time)
+  is saved per address and comes back after list edits and restarts. The Run tab shows it in **Before** (greyed: last seen version)
+  and **Last activity**.
 - Without a subnet, it's calculated from the IP and the prefix length (default /24).
 
 ## Default commands (editable on the Switch types tab)
@@ -243,4 +274,5 @@ Backups are named `{hostname}_{date}_{time}.conf/.cfg` by default.
   Settings from versions before switch types existed are carried over to the built-in types automatically.
 - **Staged firmware:** the `staged` table in `settings.db` (switch address, firmware file, time).
 - **Configuration archive:** `configs.db` next to `settings.db` (every received backup, per switch).
+- **Switch information:** the `switch_state` table in `settings.db` (per address: hostname, model, type, version, last activity).
 - **Run output:** each run writes the full SSH transcript per switch and a `summary.csv` to the log folder.

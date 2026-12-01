@@ -12,7 +12,8 @@ public sealed record ScriptJob(string Commands, bool WaitForReboot);
 /// never more than one switch per subnet at the same time.
 /// </summary>
 public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJob? script = null,
-    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null)
+    IReadOnlyDictionary<string, string>? firmwareVersions = null, ConfigArchive? archive = null,
+    Action<SwitchEntry, string>? finished = null, ConfigTemplates? templates = null)
 {
     public string RunLogFolder { get; } = Path.Combine(settings.LogFolder,
         DateTime.Now.ToString("yyyy-MM-dd_HHmmss") + (script is null ? "" : "_script"));
@@ -21,7 +22,7 @@ public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJ
     /// <param name="stopNew">Lets running switches finish but starts no new ones.</param>
     public async Task RunAsync(IReadOnlyList<SwitchEntry> entries, CancellationToken abort, CancellationToken stopNew)
     {
-        var worker = new SwitchWorker(settings, RunLogFolder, tftp, firmwareVersions, archive);
+        var worker = new SwitchWorker(settings, RunLogFolder, tftp, firmwareVersions, archive, templates);
         var groups = entries
             .Where(e => e.Status == SwitchStatus.Pending)
             .GroupBy(e => e.Subnet, StringComparer.OrdinalIgnoreCase)
@@ -53,7 +54,14 @@ public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJ
                 foreach (var e in group)
                 {
                     if (abort.IsCancellationRequested || stopNew.IsCancellationRequested) { Unqueue(e); continue; }
-                    await Task.Run(() => script is null ? worker.RunAsync(e, abort) : worker.RunScriptAsync(e, script, abort));
+                    try
+                    {
+                        await Task.Run(() => script is null ? worker.RunAsync(e, abort) : worker.RunScriptAsync(e, script, abort));
+                    }
+                    finally
+                    {
+                        finished?.Invoke(e, Action);
+                    }
                 }
             }
             finally
@@ -65,6 +73,11 @@ public sealed class UpdateRunner(AppSettings settings, TftpServer? tftp, ScriptJ
         await Task.WhenAll(tasks);
         WriteSummary(entries);
     }
+
+    /// <summary>What this run does to each switch, as remembered in its "last activity".</summary>
+    private string Action => script is not null ? "Script"
+        : !settings.DoUpgrade ? (settings.DoBackup ? "Backup" : "Run")
+        : settings.UpgradeMode switch { UpgradeMode.StageOnly => "Stage", UpgradeMode.ActivateStaged => "Activate", _ => "Update" };
 
     private static void Unqueue(SwitchEntry e)
     {

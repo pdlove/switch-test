@@ -59,7 +59,8 @@
               <tr>
                 <th class="sel"><input type="checkbox" id="selAll" title="Select all / none"></th>
                 <th>Status</th><th>Name</th><th>Host</th><th>Type</th><th>Subnet</th>
-                <th class="stage-col">Stage</th><th>Before</th><th>After</th><th>Time</th><th>Message</th>
+                <th class="stage-col">Stage</th><th title="Before this run; greyed: last seen on the switch">Before</th><th>After</th><th>Time</th>
+                <th title="The last thing done to the switch, kept across restarts">Last activity</th><th>Message</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -98,6 +99,7 @@
             <dt>Host key</dt><dd id="dKey" class="mono small"></dd>
             <dt>Subnet</dt><dd id="dSubnet"></dd>
             <dt>Version</dt><dd id="dVersion"></dd>
+            <dt>Last activity</dt><dd id="dLast" class="small"></dd>
             <dt>Firmware file</dt><dd id="dFirmware" class="mono small"></dd>
             <dt>Staged</dt><dd id="dStaged" class="small"></dd>
             <dt>Backup file</dt><dd id="dBackup" class="mono small"></dd>
@@ -165,12 +167,28 @@
         <input type="search" id="cfgFilter" placeholder="Filter by name or address" style="width:100%;margin-bottom:8px">
         <div id="cfgSwitches" class="cfg-switches"></div>
         <div id="cfgNone" class="empty" hidden>No backups yet. Every backup the built-in TFTP server receives during a run is stored here.</div>
+        <button type="button" id="cmpAllShown" title="Add the newest backup of every switch in the list above (use the filter to choose)">Compare latest of listed switches</button>
       </div>
       <div class="cfg-main">
+        <div class="card" id="cmpCard">
+          <div class="card-title">Compare configs</div>
+          <div class="cmp-row"><span class="cmp-label">Baseline</span><span id="cmpBase" class="cmp-chips"></span></div>
+          <div class="cmp-row"><span class="cmp-label">Compare with</span><span id="cmpTargets" class="cmp-chips"></span></div>
+          <p id="cmpHelp" class="help small">Pick configs with <b>baseline</b> and <b>+ compare</b> on the backups below, add files from your computer
+            (e.g. a template), or add the newest backup of the listed switches. The first one you add becomes the baseline; click a chip to make it the baseline.</p>
+          <div class="toolbar">
+            <label class="button">Add files… <input type="file" id="cmpFiles" multiple hidden></label>
+            <input type="text" id="cmpIgnore" class="mono" placeholder="ignore lines matching (regex), e.g. ^hostname|ip address" style="flex:1;min-width:260px">
+            <label class="inline"><input type="checkbox" id="cmpFull"> Whole config</label>
+            <button type="button" class="primary" id="cmpRun">Compare</button>
+            <button type="button" id="cmpClear">Clear</button>
+          </div>
+          <div id="cmpResults"></div>
+        </div>
         <div class="card">
           <div class="card-title" id="cfgTitle">Select a switch</div>
           <table class="grid compact" id="cfgVersions" hidden>
-            <thead><tr><th>Received</th><th>File</th><th>Changes</th><th class="num">Size</th></tr></thead>
+            <thead><tr><th>Received</th><th>File</th><th>Changes</th><th class="num">Size</th><th>Compare</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -182,7 +200,7 @@
             <a class="button" id="cfgDownload" download>Download this version</a>
           </div>
           <div id="cfgDiffNote" class="help small"></div>
-          <div id="cfgDiff" class="diff"></div>
+          <div id="cfgDiff"></div>
         </div>
       </div>
     </div>
@@ -227,8 +245,13 @@
         <p class="help small">Switches listed as <b>auto</b> are matched against the types' identify regexes, top to bottom.</p>
       </div>
       <div>
+        <nav class="subtabs" id="typeSubtabs">
+          <button type="button" data-subtab="general" class="active">General</button>
+          <button type="button" data-subtab="commands">Commands</button>
+          <button type="button" data-subtab="templates">Templates</button>
+        </nav>
         <fieldset class="lockable" id="typeForm"></fieldset>
-        <div class="card test-card">
+        <div class="card test-card" id="testCard">
           <div class="card-title">Test on a switch</div>
           <p class="help small">Logs in with the settings above (saved or not) and runs only the session init, identify and version commands,
             to show what the regexes find. Nothing is changed on the switch.</p>

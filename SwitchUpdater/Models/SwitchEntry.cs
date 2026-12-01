@@ -18,6 +18,8 @@ public sealed class SwitchEntry
     public required string Subnet { get; init; }
     /// <summary>Per-switch firmware file, overrides the type default when set.</summary>
     public string? Firmware { get; init; }
+    /// <summary>Config template (of the switch's type) this switch is checked against; empty = the type's default.</summary>
+    public string Template { get; init; } = "";
     /// <summary>True when the list gave a name; otherwise the switch's hostname replaces it on first connection.</summary>
     public bool NameFromList { get; init; }
 
@@ -38,7 +40,10 @@ public sealed class SwitchEntry
     private string _type = "", _stagedFirmware = "";
     private int _port;
     private DateTime? _stagedAt;
-    private string _configChange = "";
+    private string _configChange = "", _templateResult = "";
+    private string _knownVersion = "", _lastAction = "", _lastMessage = "";
+    private SwitchStatus? _lastStatus;
+    private DateTime? _lastActivityAt;
     private long? _configVersionId;
     private SwitchStatus _status = SwitchStatus.Pending;
     private Stage _stage = Stage.None;
@@ -58,7 +63,18 @@ public sealed class SwitchEntry
     /// <summary>This run's backup compared with the previous one in the config archive: "+3 −1", "unchanged" or "first backup".</summary>
     public string ConfigChange { get => _configChange; set => Set(ref _configChange, value); }
     public long? ConfigVersionId { get => _configVersionId; set => Set(ref _configVersionId, value); }
-    /// <summary>Hostname reported by the switch, read on first connection (kept across resets).</summary>
+    /// <summary>This run's backup checked against the switch type's template: "matches the template", "3 missing, 2 extra"; "" without a template.</summary>
+    public string TemplateResult { get => _templateResult; set => Set(ref _templateResult, value); }
+
+    // Remembered across resets, list edits and restarts (settings.db, switch_state):
+    /// <summary>Firmware version last seen on the switch.</summary>
+    public string KnownVersion { get => _knownVersion; set => Set(ref _knownVersion, value); }
+    /// <summary>What was last done to the switch: Update, Stage, Activate, Backup, Run or Script.</summary>
+    public string LastAction { get => _lastAction; set => Set(ref _lastAction, value); }
+    public SwitchStatus? LastStatus { get => _lastStatus; set => Set(ref _lastStatus, value); }
+    public string LastMessage { get => _lastMessage; set => Set(ref _lastMessage, value); }
+    public DateTime? LastActivityAt { get => _lastActivityAt; set => Set(ref _lastActivityAt, value); }
+    /// <summary>Hostname reported by the switch, read on every connection (kept across resets and restarts).</summary>
     public string Hostname { get => _hostname; set => Set(ref _hostname, value); }
     public SwitchStatus Status { get => _status; set => Set(ref _status, value); }
     public Stage Stage { get => _stage; set => Set(ref _stage, value); }
@@ -121,8 +137,8 @@ public sealed class SwitchEntry
     {
         Status = SwitchStatus.Pending;
         Stage = Stage.None;
-        Message = VersionBefore = VersionAfter = Model = "";
-        SshServerVersion = SshHostKey = BackupFile = FirmwareUsed = ConfigChange = "";
+        Message = VersionBefore = VersionAfter = ""; // Hostname, Model and the Last*/Known* values describe the switch: kept
+        SshServerVersion = SshHostKey = BackupFile = FirmwareUsed = ConfigChange = TemplateResult = "";
         ConfigVersionId = null;
         SshConnected = false;
         Progress = null;

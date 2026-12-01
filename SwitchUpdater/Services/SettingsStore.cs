@@ -43,6 +43,17 @@ public sealed class SettingsStore(string path)
                 file    TEXT PRIMARY KEY COLLATE NOCASE,
                 version TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS switch_state (
+                host          TEXT PRIMARY KEY,
+                hostname      TEXT NOT NULL,
+                model         TEXT NOT NULL,
+                type          TEXT NOT NULL,
+                version       TEXT NOT NULL,
+                last_action   TEXT NOT NULL,
+                last_status   TEXT NOT NULL,
+                last_message  TEXT NOT NULL,
+                last_activity TEXT
+            );
             CREATE TABLE IF NOT EXISTS staged (
                 host      TEXT PRIMARY KEY,
                 firmware  TEXT NOT NULL,
@@ -185,6 +196,44 @@ public sealed class SettingsStore(string path)
             : "INSERT OR REPLACE INTO firmware_versions (file, version) VALUES ($f, $v)";
         cmd.Parameters.AddWithValue("$f", file);
         if (!string.IsNullOrEmpty(version)) cmd.Parameters.AddWithValue("$v", version);
+        cmd.ExecuteNonQuery();
+    }
+
+    // ---------------- what was learned about each switch ----------------
+
+    /// <summary>Per switch (host:port): hostname, model, detected type, last seen version and the last thing done to it.</summary>
+    public sealed record SwitchState(string Hostname, string Model, string Type, string Version,
+        string LastAction, string LastStatus, string LastMessage, DateTime? LastActivity);
+
+    public Dictionary<string, SwitchState> LoadSwitchStates()
+    {
+        var result = new Dictionary<string, SwitchState>(StringComparer.OrdinalIgnoreCase);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT host, hostname, model, type, version, last_action, last_status, last_message, last_activity FROM switch_state";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            result[r.GetString(0)] = new SwitchState(r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5),
+                r.GetString(6), r.GetString(7),
+                !r.IsDBNull(8) && DateTime.TryParse(r.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var d) ? d : null);
+        return result;
+    }
+
+    public void SaveSwitchState(string host, SwitchState s)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO switch_state (host, hostname, model, type, version, last_action, last_status, last_message, last_activity) " +
+                          "VALUES ($h, $hn, $m, $t, $v, $a, $s, $msg, $at)";
+        cmd.Parameters.AddWithValue("$h", host);
+        cmd.Parameters.AddWithValue("$hn", s.Hostname);
+        cmd.Parameters.AddWithValue("$m", s.Model);
+        cmd.Parameters.AddWithValue("$t", s.Type);
+        cmd.Parameters.AddWithValue("$v", s.Version);
+        cmd.Parameters.AddWithValue("$a", s.LastAction);
+        cmd.Parameters.AddWithValue("$s", s.LastStatus);
+        cmd.Parameters.AddWithValue("$msg", s.LastMessage);
+        cmd.Parameters.AddWithValue("$at", (object?)s.LastActivity?.ToString("o", CultureInfo.InvariantCulture) ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 

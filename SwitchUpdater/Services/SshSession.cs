@@ -325,6 +325,9 @@ public sealed partial class SshSession : IDisposable
         int scanFrom = start;
         int userAnswers = 0, passAnswers = 0;
         bool poked = false;
+        // After an answer sent without Enter: where it was sent, so a switch that waits for Enter gets one.
+        int? answeredAt = null;
+        var answeredTime = DateTime.MinValue;
         var lastProbe = DateTime.UtcNow;
         int failedProbes = 0;
 
@@ -360,6 +363,7 @@ public sealed partial class SshSession : IDisposable
                 {
                     _entry.Info($"Answering '{custom.Answer.Replace("\r", "{enter}")}' to '{line.Trim()}'");
                     Write(custom.Answer);
+                    if (!custom.Answer.EndsWith('\r')) (answeredAt, answeredTime) = (len, now);
                     scanFrom = len;
                     continue;
                 }
@@ -372,8 +376,10 @@ public sealed partial class SshSession : IDisposable
                 }
                 if (idle && ConfirmRegex().IsMatch(line))
                 {
+                    var answer = _profile.ConfirmResponse.Replace("{enter}", "\r", StringComparison.OrdinalIgnoreCase);
                     _entry.Info($"Answering '{_profile.ConfirmResponse}' to confirmation");
-                    Write(_profile.ConfirmResponse);
+                    Write(answer);
+                    if (!answer.EndsWith('\r')) (answeredAt, answeredTime) = (len, now);
                     scanFrom = len;
                     continue;
                 }
@@ -403,6 +409,29 @@ public sealed partial class SshSession : IDisposable
                 }
                 if (idle && _prompt.IsMatch(line))
                     return WaitResult.Prompt;
+                // The hostname changed (e.g. a script ran "hostname X"): after a few quiet seconds, accept a prompt
+                // with the new name and follow it, instead of waiting for the old one until the command times out.
+                if (!login && now - lastData >= TimeSpan.FromSeconds(3) && GenericPromptRegex().IsMatch(line)
+                    && Regex.Match(line, @"^([^\s#>(]+)") is { Success: true } pm && pm.Groups[1].Value != PromptHostname)
+                {
+                    _entry.Info($"Prompt changed to '{line.Trim()}' (new hostname?)");
+                    PromptHostname = pm.Groups[1].Value;
+                    _prompt = new Regex("^" + Regex.Escape(PromptHostname) + @"[^\n]{0,60}?[#>]\s?$");
+                    return WaitResult.Prompt;
+                }
+            }
+
+            // Some switches take a one-key answer, others (e.g. the CBS220) wait for Enter after it. If the switch
+            // hasn't moved on to a new line a few quiet seconds after the answer, press Enter.
+            if (answeredAt is { } from && !_closed)
+            {
+                if (TextFrom(from).Contains('\n')) answeredAt = null;
+                else if (now - answeredTime >= TimeSpan.FromSeconds(3) && now - lastData >= TimeSpan.FromSeconds(2))
+                {
+                    _entry.Info("No reaction to the answer; pressing Enter");
+                    Write("\r");
+                    answeredAt = null;
+                }
             }
 
             if (_closed) return WaitResult.Disconnected;

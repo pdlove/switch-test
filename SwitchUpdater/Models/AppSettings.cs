@@ -46,7 +46,7 @@ public sealed class AppSettings
 
     public string LogFolder { get; set; } = Path.Combine(DataFolder, "logs");
 
-    public string SwitchListText { get; set; } = "# host, type (fortiswitch|cbs|auto, optional), name (optional), firmware file (optional), subnet (optional)\n" +
+    public string SwitchListText { get; set; } = "# host, type (fortiswitch|cbs|cbs220|auto), name, firmware file, subnet, config template (all optional but host)\n" +
         "# 10.0.1.10, fortiswitch, core-sw1, FSW_148F-v7-build0453-FORTINET.out\n" +
         "# 10.0.1.20, cbs, access-sw1\n" +
         "# 10.0.1.30\n";

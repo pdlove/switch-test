@@ -179,21 +179,35 @@ function renderSwitches() {
     <tr data-id="${s.id}" class="${s.id === selectedId ? "selected" : ""} ${ticked.has(s.id) ? "ticked" : ""}">
       <td class="sel"><input type="checkbox" data-tick="${s.id}" ${ticked.has(s.id) ? "checked" : ""}></td>
       <td><span class="pill ${s.status}">${s.status}</span></td>
-      <td>${esc(s.name)}${s.configChange.startsWith("+") ? ` <span class="tag warn" title="Configuration changed since the previous backup">config ${esc(s.configChange)}</span>` : ""}</td>
+      <td>${esc(s.name)}${s.configChange.startsWith("+") ? ` <span class="tag warn" title="Configuration changed since the previous backup">config ${esc(s.configChange)}</span>` : ""}${s.templateResult && !s.templateResult.startsWith("matches") ? ` <span class="tag warn" title="Backup checked against the switch type's template">template: ${esc(s.templateResult)}</span>` : ""}</td>
       <td class="mono small">${esc(s.host)}</td>
       <td>${esc(s.typeText)}</td>
       <td class="mono small">${esc(s.subnet)}</td>
       <td class="stage-col">${stageCell(s)}</td>
-      <td class="mono small">${esc(s.versionBefore)}</td>
+      <td class="mono small">${s.versionBefore ? esc(s.versionBefore)
+        : s.knownVersion ? `<span class="help" title="Last seen on the switch${s.lastActivityAt ? " " + esc(fmtDate(s.lastActivityAt)) : ""}">${esc(s.knownVersion)}</span>` : ""}</td>
       <td class="mono small">${s.versionAfter ? esc(s.versionAfter)
         : s.stagedFirmware ? `<span class="staged" title="Staged ${esc(fmtDate(s.stagedAt))}; activates at the next reboot">staged: ${esc(s.stagedFirmware)}</span>` : ""}</td>
       <td class="num">${esc(s.elapsed)}</td>
+      <td class="small" title="${esc(s.lastMessage)}">${lastActivityHtml(s)}</td>
       <td class="msg" title="${esc(s.message)}">${esc(s.message)}</td>
     </tr>`).join("");
   const tbody = $("#switchTable tbody");
   if (tbody.dataset.html !== rows) { tbody.innerHTML = rows; tbody.dataset.html = rows; }
   $("#emptyList").hidden = state.switches.length > 0;
   if (selectedId == null && state.switches.length) select(state.switches[0].id);
+}
+
+function lastActivityHtml(s) {
+  if (!s.lastActivityAt) return '<span class="help">never</span>';
+  return `<span class="dot ${esc(s.lastStatus)}"></span>${esc(s.lastAction)} · ${esc(fmtShort(s.lastActivityAt))}`;
+}
+
+/** Date and time without seconds; just the time for today. */
+function fmtShort(d) {
+  const t = new Date(d), now = new Date();
+  const time = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return t.toDateString() === now.toDateString() ? time : `${t.toLocaleDateString()} ${time}`;
 }
 
 function renderTransfers() {
@@ -321,11 +335,15 @@ function renderDetail() {
   $("#dServer").textContent = s.sshServerVersion;
   $("#dKey").textContent = s.sshHostKey;
   $("#dSubnet").textContent = s.subnet;
-  $("#dVersion").textContent = s.versionBefore || s.versionAfter ? `${s.versionBefore}  →  ${s.versionAfter}` : "";
+  $("#dVersion").textContent = s.versionBefore || s.versionAfter ? `${s.versionBefore}  →  ${s.versionAfter}`
+    : s.knownVersion ? `${s.knownVersion} (last seen)` : "";
+  $("#dLast").innerHTML = s.lastActivityAt
+    ? `${esc(s.lastAction)}, ${esc(s.lastStatus ?? "")} · ${esc(fmtDate(s.lastActivityAt))}<div class="help">${esc(s.lastMessage)}</div>`
+    : "—";
   $("#dFirmware").textContent = s.firmware;
   $("#dBackup").textContent = s.backupFile;
   $("#dConfig").innerHTML = s.configVersionId
-    ? `${esc(s.configChange)} <button type="button" class="link" data-open-config="${esc(s.hostKey)}" data-version="${s.configVersionId}">view in Configs</button>`
+    ? `${esc(s.configChange)}${s.templateResult ? `; ${esc(s.templateResult)}` : ""} <button type="button" class="link" data-open-config="${esc(s.hostKey)}" data-version="${s.configVersionId}">view in Configs</button>`
     : "—";
   $("#dStaged").innerHTML = s.stagedFirmware
     ? `<span class="mono">${esc(s.stagedFirmware)}</span> since ${esc(fmtDate(s.stagedAt))}
@@ -609,6 +627,8 @@ function renderConfigSwitches() {
       <span class="type-meta"><span class="mono">${esc(s.host)}</span> · ${s.versions} backup${s.versions === 1 ? "" : "s"}</span>
       <span class="type-meta">last ${esc(fmtDate(s.lastAt))}: ${changeText({ previousId: s.lastPreviousId, added: s.lastAdded, removed: s.lastRemoved })}</span>
       ${s.lastChangedAt ? `<span class="type-meta">last change ${esc(fmtDate(s.lastChangedAt))}</span>` : ""}
+      ${s.template ? `<span class="type-meta">${s.template.compliant ? `<span class="tag ok">✓ ${esc(s.template.name)}</span>`
+        : `<span class="tag warn" title="Newest backup against template '${esc(s.template.name)}'">${esc(s.template.name)}: ${esc(s.template.summary)}</span>`}</span>` : ""}
     </button>`).join("");
   const el = $("#cfgSwitches");
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
@@ -649,45 +669,172 @@ function renderVersionRows() {
       <td class="mono small">${esc(v.file)}</td>
       <td>${changeText(v)}</td>
       <td class="num small">${esc(fmtBytes(v.size))}</td>
+      <td class="cmp-actions"><button type="button" class="link" data-cmp-add="${v.id}" data-base="1">baseline</button>
+        <button type="button" class="link" data-cmp-add="${v.id}">+ compare</button></td>
     </tr>`).join("");
 }
 $("#cfgVersions tbody").addEventListener("click", e => {
   const tr = e.target.closest("[data-cfg-version]");
   if (!tr) return;
-  cfg.to = Number(tr.dataset.cfgVersion); cfg.from = null;
+  cfg.to = Number(tr.dataset.cfgVersion);
+  if (!isTpl(cfg.from)) cfg.from = null;
   renderVersionRows();
   showDiff();
 });
-$("#cfgFrom").addEventListener("change", () => { cfg.from = $("#cfgFrom").value ? Number($("#cfgFrom").value) : null; showDiff(); });
+$("#cfgFrom").addEventListener("change", () => {
+  const val = $("#cfgFrom").value;
+  cfg.from = isTpl(val) ? val : val ? Number(val) : null;
+  showDiff();
+});
 $("#cfgFull").addEventListener("change", () => showDiff());
+
+const isTpl = v => typeof v === "string" && v.startsWith("tpl:");
+const tplCache = {};
+/** A type's templates (cached for a few seconds, for the "compared with" list). */
+async function typeTemplatesFor(type) {
+  const c = tplCache[type];
+  if (c && Date.now() - c.at < 5000) return c.list;
+  const list = await api("GET", `/api/templates/${encodeURIComponent(type)}`).catch(() => []);
+  tplCache[type] = { at: Date.now(), list };
+  return list;
+}
 
 async function showDiff() {
   const to = cfg.to;
   const v = cfg.versions.find(x => x.id === to);
   if (!v) return;
-  const q = `to=${to}` + (cfg.from != null ? `&from=${cfg.from}` : "") + ($("#cfgFull").checked ? "&full=true" : "");
+  const q = `to=${to}` + (isTpl(cfg.from) ? `&templateName=${encodeURIComponent(cfg.from.slice(4))}` : cfg.from != null ? `&from=${cfg.from}` : "") +
+    ($("#cfgFull").checked ? "&full=true" : "");
   let d;
   try { d = await api("GET", "/api/configs/diff?" + q); } catch (e) { toast(e.message, true); return; }
   if (to !== cfg.to) return;
   $("#cfgDiffCard").hidden = false;
   $("#cfgDiffTitle").textContent = `Backup of ${fmtDate(v.receivedAt)}`;
   const older = cfg.versions.filter(x => x.id !== to);
+  const tpls = await typeTemplatesFor(v.type);
+  const own = cfg.switches.find(x => x.switch === cfg.key)?.template?.name;
   $("#cfgFrom").innerHTML = `<option value="">${v.previousId != null ? "the previous backup" : "nothing (first backup)"}</option>` +
+    tpls.map(t => `<option value="tpl:${esc(t.name)}" ${cfg.from === "tpl:" + t.name ? "selected" : ""}>template "${esc(t.name)}"` +
+      `${t.name === own ? " (this switch's)" : t.isDefault ? " (default)" : ""}</option>`).join("") +
     older.map(x => `<option value="${x.id}" ${x.id === cfg.from ? "selected" : ""}>${esc(fmtDate(x.receivedAt))}</option>`).join("");
   $("#cfgDownload").href = `/api/configs/raw/${to}`;
-  $("#cfgDiffNote").innerHTML =
-    (d.from ? `Compared with the backup of ${esc(fmtDate(d.from.receivedAt))}: ` : "Compared with nothing (first backup): ") +
+  $("#cfgDiffNote").innerHTML = d.template
+    ? `Compared with template <b>${esc(d.template.name)}</b> (<span class="mono">${esc(d.template.fileName)}</span>): ` +
+      `<b class="${d.compliant ? "ok-text" : "warn-text"}">${esc(d.summary)}</b>. ` +
+      `<span class="diff-del-text">−</span> lines are in the template but missing on the switch, ` +
+      `<span class="diff-add-text">+</span> lines are on the switch only${d.template.extraOk ? " (allowed)" : ""}.` +
+      (d.ignoredLines ? ` ${d.ignoredLines} switch line(s) matching <span class="mono">${esc(d.ignorePattern)}</span> are ignored.` : "")
+    : (d.from ? `Compared with the backup of ${esc(fmtDate(d.from.receivedAt))}: ` : "Compared with nothing (first backup): ") +
     `<span class="diff-add-text">${d.added} added</span>, <span class="diff-del-text">${d.removed} removed</span>.` +
     (d.ignoredLines ? ` ${d.ignoredLines} line(s) matching <span class="mono">${esc(d.ignorePattern)}</span> are ignored.` : "");
-  if (!d.hunks.length) { $("#cfgDiff").innerHTML = `<div class="empty">No differences.</div>`; return; }
-  $("#cfgDiff").innerHTML = `<table class="diff-table">` + d.hunks.map(h =>
-    ($("#cfgFull").checked ? "" : `<tr class="diff-hunk"><td colspan="4">@@ old line ${h.oldStart}, new line ${h.newStart} @@</td></tr>`) +
+  $("#cfgDiff").innerHTML = diffTableHtml(d.hunks, $("#cfgFull").checked);
+}
+
+/** A diff as a table: old and new line numbers, +/− marker, text; hunks separated by @@ rows unless showing everything. */
+function diffTableHtml(hunks, full) {
+  if (!hunks.length) return `<div class="empty">No differences.</div>`;
+  return `<div class="diff"><table class="diff-table">` + hunks.map(h =>
+    (full ? "" : `<tr class="diff-hunk"><td colspan="4">@@ old line ${h.oldStart}, new line ${h.newStart} @@</td></tr>`) +
     h.lines.map(l => {
       const cls = l.kind === "Added" ? "diff-add" : l.kind === "Removed" ? "diff-del" : "";
       const mark = l.kind === "Added" ? "+" : l.kind === "Removed" ? "−" : " ";
       return `<tr class="${cls}"><td class="ln">${l.old ?? ""}</td><td class="ln">${l.new ?? ""}</td><td class="mk">${mark}</td><td class="tx">${esc(l.text)}</td></tr>`;
-    }).join("")).join("") + `</table>`;
+    }).join("")).join("") + `</table></div>`;
 }
+
+// ---- compare one baseline with one or more configs (backups of any switch, or uploaded files)
+const cmp = { base: null, targets: [] }; // items: { versionId } or { text, name }, each with a label
+
+function cmpKey(i) { return i.versionId != null ? "v" + i.versionId : "f" + i.name + ":" + i.text.length; }
+function cmpAdd(item, asBase = false) {
+  const all = [cmp.base, ...cmp.targets].filter(Boolean);
+  if (all.some(x => cmpKey(x) === cmpKey(item))) {
+    if (asBase) cmpMakeBase(cmpKey(item));
+    return;
+  }
+  if (asBase || !cmp.base) { if (cmp.base) cmp.targets.unshift(cmp.base); cmp.base = item; }
+  else cmp.targets.push(item);
+  renderCompare();
+}
+function cmpMakeBase(key) {
+  const i = cmp.targets.findIndex(x => cmpKey(x) === key);
+  if (i < 0) return;
+  const [item] = cmp.targets.splice(i, 1);
+  if (cmp.base) cmp.targets.unshift(cmp.base);
+  cmp.base = item;
+  renderCompare();
+}
+function cmpRemove(key) {
+  if (cmp.base && cmpKey(cmp.base) === key) cmp.base = cmp.targets.shift() ?? null;
+  else cmp.targets = cmp.targets.filter(x => cmpKey(x) !== key);
+  renderCompare();
+}
+function chip(item, isBase) {
+  return `<span class="chip ${isBase ? "base" : ""}" data-cmp-key="${esc(cmpKey(item))}" title="${isBase ? "Baseline" : "Click to make this the baseline"}">` +
+    `${item.text != null ? "📄 " : ""}${esc(item.label)}<button type="button" class="chip-x" data-cmp-remove="${esc(cmpKey(item))}" title="Remove">×</button></span>`;
+}
+function renderCompare() {
+  $("#cmpBase").innerHTML = cmp.base ? chip(cmp.base, true) : '<span class="help">none yet</span>';
+  $("#cmpTargets").innerHTML = cmp.targets.length ? cmp.targets.map(t => chip(t, false)).join("") : '<span class="help">none yet</span>';
+  $("#cmpRun").disabled = !cmp.base || cmp.targets.length === 0;
+  $("#cmpHelp").hidden = !!cmp.base && cmp.targets.length > 0;
+}
+$("#cmpCard").addEventListener("click", e => {
+  const x = e.target.closest("[data-cmp-remove]");
+  if (x) { cmpRemove(x.dataset.cmpRemove); return; }
+  const c = e.target.closest(".chip:not(.base)");
+  if (c) cmpMakeBase(c.dataset.cmpKey);
+});
+$("#cmpClear").addEventListener("click", () => { cmp.base = null; cmp.targets = []; $("#cmpResults").innerHTML = ""; renderCompare(); });
+$("#cmpFiles").addEventListener("change", async e => {
+  for (const f of [...e.target.files]) {
+    if (f.size > 5 * 1024 * 1024) { toast(`${f.name} is over 5 MB`, true); continue; }
+    cmpAdd({ text: await f.text(), name: f.name, label: f.name });
+  }
+  e.target.value = "";
+});
+$("#cmpAllShown").addEventListener("click", async () => {
+  const q = $("#cfgFilter").value.trim().toLowerCase();
+  const shown = cfg.switches.filter(s => !q || [s.name, s.hostname, s.host].some(x => x.toLowerCase().includes(q)));
+  for (const s of shown) {
+    const v = (await api("GET", "/api/configs/versions?switch=" + encodeURIComponent(s.switch)).catch(() => []))[0];
+    if (v) cmpAdd({ versionId: v.id, label: `${s.name || s.host} (latest, ${fmtShort(v.receivedAt)})` });
+  }
+  toast(`Added the latest backup of ${shown.length} switch${shown.length === 1 ? "" : "es"}`);
+});
+$("#cfgVersions tbody").addEventListener("click", e => {
+  const b = e.target.closest("[data-cmp-add]");
+  if (!b) return;
+  e.stopImmediatePropagation(); // don't also open this backup's diff
+  const v = cfg.versions.find(x => x.id === Number(b.dataset.cmpAdd));
+  const s = cfg.switches.find(x => x.switch === cfg.key);
+  if (v) cmpAdd({ versionId: v.id, label: `${s?.name || v.name} (${fmtShort(v.receivedAt)})` }, b.dataset.base === "1");
+}, true);
+
+$("#cmpRun").addEventListener("click", async () => {
+  const src = i => i.versionId != null ? { versionId: i.versionId } : { text: i.text, name: i.name };
+  const btn = $("#cmpRun");
+  btn.disabled = true; btn.textContent = "Comparing…";
+  try {
+    const r = await api("POST", "/api/configs/compare", {
+      baseline: src(cmp.base), targets: cmp.targets.map(src), ignore: $("#cmpIgnore").value, full: $("#cmpFull").checked,
+    });
+    const open = r.results.length <= 3;
+    $("#cmpResults").innerHTML =
+      `<p class="help small">Each config compared with <b>${esc(r.baseline.label)}</b>: <span class="diff-del-text">−</span> lines are only in the baseline,
+       <span class="diff-add-text">+</span> lines only in the other config.${r.baseline.ignoredLines ? ` ${r.baseline.ignoredLines} baseline line(s) ignored.` : ""}</p>` +
+      r.results.map(x => x.error
+        ? `<div class="cmp-result"><div class="cmp-head"><b>${esc(x.label)}</b> <span class="error">${esc(x.error)}</span></div></div>`
+        : `<details class="cmp-result" ${open && !x.identical ? "open" : ""}>
+             <summary class="cmp-head"><b>${esc(x.label)}</b>
+               ${x.identical ? '<span class="tag ok">identical</span>' : `<span class="diff-add-text">+${x.added}</span> <span class="diff-del-text">−${x.removed}</span>`}
+               ${x.ignoredLines ? `<span class="help small">${x.ignoredLines} line(s) ignored</span>` : ""}</summary>
+             ${x.identical && !$("#cmpFull").checked ? "" : diffTableHtml(x.hunks, $("#cmpFull").checked)}
+           </details>`).join("");
+  } catch (e) { toast(e.message, true); }
+  finally { btn.textContent = "Compare"; renderCompare(); }
+});
+renderCompare();
 
 // ---------------------------------------------------------------- switch list
 $("#applyListBtn").addEventListener("click", async () => {
@@ -744,6 +891,7 @@ const GENERAL = [
 ];
 
 const PROFILE = [
+  { tab: "general" },
   { h: "Type" },
   { k: "displayName", label: "Name", t: "text" },
   { k: "key", label: "Key (used in the switch list)", t: "text", mono: true, hint: "Lower-case letters, digits, - and _. Also the {type} placeholder." },
@@ -766,6 +914,8 @@ const PROFILE = [
   { k: "versionPattern", label: "Version regex", t: "text", mono: true, hint: "The first (group) is the version." },
   { k: "switchVariables", label: "Placeholders read from the switch", t: "area",
     hint: "One per line: name: command => regex. The first (group) becomes {name} in commands, e.g. inactiveimage: show bootvar => (image-\\d)\\s.*Not active. A command that needs one that couldn't be read fails instead of running." },
+  { tab: "commands" },
+  { help: "Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}, plus the placeholders read from the switch (General). One command per line; # lines are ignored." },
   { h: "Pre-update commands" },
   { k: "preUpdateCommands", label: "Run after the backup, before the firmware download (with staging: in the Activate run, right before the reboot). One per line; # lines are ignored.", t: "area", wide: true },
   { h: "Post-update commands" },
@@ -774,16 +924,20 @@ const PROFILE = [
   { help: "Fill in both to let this type stage firmware: a Stage only run downloads and installs it without rebooting, an Activate staged run reboots into it later. Leave empty if the switch can't install an image without rebooting." },
   { k: "stageCommands", label: "Stage commands", t: "area", hint: "Download and install the image, no reboot (e.g. CBS: boot system tftp://{tftp}/{firmware})." },
   { k: "activateCommands", label: "Activate commands", t: "area", hint: "The last command must make the switch reboot (e.g. CBS: reload)." },
-  { adv: true },
-  { k: "sessionInitCommands", label: "Session init commands", t: "area" },
+  { h: "Session, backup and full update" },
+  { k: "sessionInitCommands", label: "Session init commands", t: "area", hint: "Run after every login, e.g. to turn off paging." },
   { k: "backupCommands", label: "Backup commands", t: "area" },
   { k: "upgradeCommands", label: "Upgrade commands (full update)", t: "area", hint: "The last command must make the switch reboot." },
-  { k: "errorPattern", label: "Error regex", t: "text", mono: true },
-  { k: "configIgnorePattern", label: "Ignore in config diffs (regex)", t: "text", mono: true,
-    hint: "Config lines matching this are left out when backups are compared, e.g. a counter that changes on every save (FortiSwitch: ^#conf_file_ver=)." },
+  { h: "Prompts and errors" },
   { k: "confirmResponse", label: "Answer to (y/n) questions", t: "text", mono: true },
   { k: "promptAnswers", label: "Answers to specific prompts", t: "area",
     hint: "One per line: regex => answer, checked before the (y/n) answer above. {enter} sends Enter. E.g. reboot now\\? *\\(y/n\\) => n{enter}" },
+  { k: "errorPattern", label: "Error regex", t: "text", mono: true, hint: "Output matching this counts as a failed command." },
+  { tab: "templates" },
+  { h: "Comparing configs" },
+  { k: "configIgnorePattern", label: "Ignore in config diffs (regex)", t: "text", mono: true,
+    hint: "Config lines matching this are left out of every comparison (backups and templates), e.g. a counter that changes on every save (FortiSwitch: ^#conf_file_ver=). Saved with Save settings." },
+  { templates: true },
 ];
 
 function fieldHtml(f, prefix) {
@@ -808,11 +962,18 @@ function fieldHtml(f, prefix) {
 // the form shows draftTypes[curType]. Save sends all of them with the other settings.
 let draftTypes = [];
 let curType = 0;
+let curSubtab = "general";
 let templates = [];
 
 function typeFormHtml() {
-  let html = `<div class="form">`, inAdv = false;
+  let html = `<div class="form">`, inTab = false;
   for (const f of PROFILE) {
+    if (f.tab) {
+      html += (inTab ? `</div>` : "") + `<div class="subtab" data-subtab="${f.tab}" ${f.tab === curSubtab ? "" : "hidden"}>`;
+      inTab = true;
+      continue;
+    }
+    if (f.templates) { html += `<h3>Templates</h3><div id="tplList"></div>`; continue; }
     if (f.cred) {
       html += `<div class="row"><label>Password</label><div style="display:flex;gap:8px;align-items:center">
         <input type="password" id="pw-type" autocomplete="off" placeholder="new password" style="flex:1">
@@ -822,14 +983,9 @@ function typeFormHtml() {
         <div class="hint"><span class="cred-state" id="cred-type"></span></div></div>`;
       continue;
     }
-    if (f.adv) {
-      html += `<details class="advanced"><summary>Advanced</summary><p class="help">Placeholders: {tftp} {firmware} {backupfile} {name} {hostname} {host} {date} {time} {type}, plus the type's placeholders read from the switch. (y/n) questions are answered automatically and paging prompts are skipped.</p>`;
-      inAdv = true;
-      continue;
-    }
     html += fieldHtml(f, "t-");
   }
-  if (inAdv) html += `</details>`;
+  if (inTab) html += `</div>`;
   html += `<div class="toolbar" style="margin-top:18px"><button type="button" class="primary save-settings">Save settings</button>
            <button type="button" id="defaultsBtn">Restore default commands and patterns</button>
            <span class="sep"></span>
@@ -886,7 +1042,119 @@ function showType(i, store = true) {
   $("#cred-type").dataset.saved = ""; // re-sync the Remember box for this type
   renderTypeNav();
   renderCredentialState();
+  if (curSubtab === "templates") loadTypeTemplates();
 }
+
+// ---- subtabs: General / Commands / Templates
+function showSubtab(name) {
+  curSubtab = name;
+  $$("#typeSubtabs button").forEach(b => b.classList.toggle("active", b.dataset.subtab === name));
+  $$("#typeForm .subtab").forEach(d => (d.hidden = d.dataset.subtab !== name));
+  $("#testCard").hidden = name !== "general";
+  if (name === "templates") loadTypeTemplates();
+}
+$("#typeSubtabs").addEventListener("click", e => { const b = e.target.closest("[data-subtab]"); if (b) showSubtab(b.dataset.subtab); });
+
+// ---- named config templates of the selected type (one is the default)
+let typeTpls = [];
+
+async function loadTypeTemplates() {
+  const t = draftTypes[curType];
+  if (!t) return;
+  if (!settings.types.some(x => x.key === t.key)) { $("#tplList").innerHTML = `<p class="help">Save the new type first.</p>`; return; }
+  let list;
+  try { list = await api("GET", `/api/templates/${encodeURIComponent(t.key)}`); } catch (e) { toast(e.message, true); return; }
+  if (draftTypes[curType]?.key !== t.key) return;
+  typeTpls = list;
+  delete tplCache[t.key];
+  const box = $("#tplList");
+  if (box.contains(document.activeElement) && document.activeElement.matches("input[type=text]")) return; // typing
+  box.innerHTML = `
+    <p class="help small">Reference configurations for ${esc(t.displayName || t.key)}. Each switch's newest backup is checked against its template:
+      the one named in the switch list's 6th column (<span class="mono">host, type, name, firmware, subnet, <b>template</b></span>), otherwise the
+      <b>default</b>. In a template, <span class="mono">{hostname}</span>, <span class="mono">{name}</span>, <span class="mono">{host}</span> and
+      <span class="mono">{model}</span> are filled in per switch and <span class="mono">{*}</span> matches any text (e.g. <span class="mono">&nbsp;ip address {*}</span>).</p>
+    <div class="toolbar"><label class="button primary">Add template…<input type="file" data-tpl-new hidden></label></div>` +
+    (list.length === 0 ? `<p class="empty">No templates yet.</p>` : `
+    <table class="grid compact" id="tplTable">
+      <thead><tr><th>Name</th><th>File</th><th>Switches</th><th>Ignore lines matching</th>
+        <th title="Lines on the switch that the template doesn't have don't count as a difference">Extra lines OK</th><th></th></tr></thead>
+      <tbody>${list.map(x => `
+        <tr data-tpl="${esc(x.name)}">
+          <td><b>${esc(x.name)}</b> ${x.isDefault ? '<span class="tag ok">default</span>'
+            : '<button type="button" class="link" data-tpl-default>make default</button>'}</td>
+          <td class="small"><span class="mono">${esc(x.fileName)}</span><div class="help">${x.lines} lines · ${esc(fmtShort(x.updatedAt))}</div></td>
+          <td class="small">${x.checked ? `<span class="${x.compliant === x.checked ? "ok-text" : "warn-text"}">${x.compliant} of ${x.checked} match</span>`
+              : '<span class="help">no backups checked</span>'}
+            <div class="help">${x.isDefault ? "default for unassigned switches" : ""}${x.listed ? `${x.isDefault ? "; " : ""}named for ${x.listed} in the list` : ""}</div></td>
+          <td><input type="text" class="mono" data-tpl-ignore value="${esc(x.ignore)}" placeholder="e.g. ^ntp|^snmp-server"></td>
+          <td><input type="checkbox" data-tpl-extra ${x.extraOk ? "checked" : ""}></td>
+          <td class="fw-actions">
+            <label class="button">Replace…<input type="file" data-tpl-file hidden></label>
+            <button type="button" data-tpl-rename>Rename…</button>
+            <a class="button" href="/api/templates/${encodeURIComponent(t.key)}/${encodeURIComponent(x.name)}/raw" download>Download</a>
+            <button type="button" class="danger" data-tpl-delete>Delete</button>
+          </td>
+        </tr>`).join("")}</tbody>
+    </table>`);
+}
+
+async function putTemplate(name, changes, okText) {
+  const t = draftTypes[curType];
+  const cur = typeTpls.find(x => x.name === name);
+  const body = { content: null, ignore: cur?.ignore ?? "", extraOk: !!cur?.extraOk, isDefault: !!cur?.isDefault, ...changes };
+  try {
+    await api("PUT", `/api/templates/${encodeURIComponent(t.key)}/${encodeURIComponent(name)}`, body);
+    if (okText) toast(okText);
+  } catch (e) { toast(e.message, true); }
+  await loadTypeTemplates();
+}
+
+$("#typeForm").addEventListener("change", async e => {
+  if (e.target.matches("[data-tpl-new]")) {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 4 * 1024 * 1024) { toast(`${f.name} is over 4 MB`, true); return; }
+    const name = prompt("Name for this template (e.g. access, core):", f.name.replace(/\.[^.]+$/, ""));
+    if (!name) return;
+    if (typeTpls.some(x => x.name.toLowerCase() === name.trim().toLowerCase()) && !confirm(`Replace the template "${name}"?`)) return;
+    await putTemplate(name.trim(), { fileName: f.name, content: await f.text() }, `Template "${name.trim()}" added`);
+    return;
+  }
+  const tr = e.target.closest("tr[data-tpl]");
+  if (!tr) return;
+  const name = tr.dataset.tpl;
+  if (e.target.matches("[data-tpl-file]")) {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (f) await putTemplate(name, { fileName: f.name, content: await f.text() }, `Template "${name}" replaced with ${f.name}`);
+  } else if (e.target.matches("[data-tpl-ignore]")) {
+    await putTemplate(name, { ignore: e.target.value }, "Template saved");
+  } else if (e.target.matches("[data-tpl-extra]")) {
+    await putTemplate(name, { extraOk: e.target.checked }, "Template saved");
+  }
+});
+$("#typeForm").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("[data-tpl-ignore]")) { e.preventDefault(); e.target.blur(); } });
+$("#typeForm").addEventListener("click", async e => {
+  const tr = e.target.closest("tr[data-tpl]");
+  if (!tr) return;
+  const name = tr.dataset.tpl, t = draftTypes[curType];
+  if (e.target.matches("[data-tpl-default]")) {
+    await putTemplate(name, { isDefault: true }, `"${name}" is now the default template`);
+  } else if (e.target.matches("[data-tpl-rename]")) {
+    const n = prompt(`New name for the template "${name}":`, name);
+    if (!n || n.trim() === name) return;
+    await putTemplate(name, { newName: n.trim() }, `Renamed to "${n.trim()}". Switches that name "${name}" in the list need the new name.`);
+  } else if (e.target.matches("[data-tpl-delete]")) {
+    const x = typeTpls.find(y => y.name === name);
+    if (!confirm(`Delete the template "${name}"?` + (x?.isDefault && typeTpls.length > 1 ? "\n\nAnother template becomes the default." : "") +
+                 (x?.listed ? `\n\n${x.listed} switch(es) in the list name it.` : ""))) return;
+    try { await api("DELETE", `/api/templates/${encodeURIComponent(t.key)}/${encodeURIComponent(name)}`); toast(`Template "${name}" deleted`); }
+    catch (err) { toast(err.message, true); }
+    await loadTypeTemplates();
+  }
+});
 
 function renderTypeNav() {
   const saved = settings?.types ?? [];

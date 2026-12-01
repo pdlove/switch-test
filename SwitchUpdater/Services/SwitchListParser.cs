@@ -5,7 +5,7 @@ using SwitchUpdater.Models;
 namespace SwitchUpdater.Services;
 
 /// <summary>
-/// Parses lines of: host[:port], [type], [name], [firmware], [subnet]
+/// Parses lines of: host[:port], [type], [name], [firmware], [subnet], [template]
 /// The type is a type's key, name or alias; empty or "auto" means detect it on connection.
 /// Separators: comma, semicolon or tab. Blank lines and lines starting with '#' are ignored.
 /// </summary>
@@ -66,6 +66,7 @@ public static class SwitchListParser
                 NameFromList = Col(2).Length > 0,
                 Firmware = Col(3).Length > 0 ? Col(3) : null,
                 Subnet = subnet,
+                Template = Col(5),
             });
         }
         return (entries, errors);
