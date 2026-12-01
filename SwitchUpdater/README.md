@@ -202,11 +202,19 @@ The records are net-loom's, so the data can go straight into net-loom:
   - LLDP: `port` (local), `chassis`, `portid`, `portdesc`, `sysname`, `mgmtip`; optional block separator for
     multi-line output (FortiSwitch).
   - ARP: `ip`, `mac`, `port`, `vlan`. MAC table: `mac`, `vlan`, `port`, `flags`.
+  - A command can list fallbacks: `a || b` runs `b` when the switch rejects `a` (error regex), e.g. a command renamed
+    between firmware versions.
+  - A type without table commands gets a Warning when Tables is ticked, rather than silently collecting nothing.
 - **Built-in:**
   - **FortiSwitch:** net-loom's commands and formats (`diagnose switch physical-ports summary`,
     `get switch lldp neighbors-detail`, `get system arp`, `diag switch mac-address list`).
   - **CBS220:** net-loom's commands and formats (`show snmp mib ifmib ifindex`, `show lldp neighbor`, `show arp`), plus
     `show mac address-table`; LLDP, ARP and MAC table checked against a real CBS220's output.
+  - **FortiGate** (a firewall, but the best ARP source: every routed subnet): net-loom's commands and formats —
+    `get system arp`, LLDP from `diagnose lldp rx neighbor details || diagnose lldprx neighbor details` (FortiOS 7.6 /
+    older; needs `set lldp-reception enable` on the interfaces), ifIndex from the order of `get system interface`
+    (tunnels left out, as net-loom does). No MAC table. Backup and firmware update as on a FortiSwitch, no staging.
+    With VDOMs, add `config vdom` and `edit <vdom>` as session init commands.
   - **CBS250/350:** from Cisco's documented formats (net-loom has no parser for them yet), not checked against a real switch.
   - Check a new type with one switch and the Command output view.
 - Long tables that page (`--More--`) are read to the end; the `--More--` is left out of the output.

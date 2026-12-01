@@ -37,7 +37,12 @@ var generated = uiPassword.EnsureExists();
 app.UseAuthentication();
 app.Use(Security.Gate());
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// no-cache: the browser revalidates (ETag) on every load, so an updated app.js/index.html is used right away
+// instead of a cached older copy that doesn't match (e.g. a new tab showing nothing).
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache",
+});
 app.MapApi();
 
 app.Lifetime.ApplicationStarted.Register(() => PrintBanner(app.Urls, generated, uiPassword.FromConfig));

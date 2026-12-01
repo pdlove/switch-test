@@ -1,0 +1,67 @@
+// Built-in switch type, compiled into SwitchUpdater as an embedded resource.
+// It is imported into a new settings database (and added once to existing ones), and used by
+// "Restore default commands and patterns". Same format as the Switch types tab's Export/Import (see README).
+// The number in the file name sets the order.
+// FortiGate: a firewall, not a switch, but the best ARP source (every routed subnet). Commands and output formats
+// from net-loom's FortiGateModule. With VDOMs enabled, add "config vdom" and "edit <vdom>" as session init commands.
+{
+  "key": "fortigate",
+  "displayName": "FortiGate",
+  "aliases": [
+    "fgt",
+    "fortinet-fw"
+  ],
+  "username": "admin",
+  "port": 22,
+  "firmwareFile": "",
+  "targetVersion": "",
+  "backupFileName": "{hostname}_{date}_{time}.conf",
+  "sessionInitCommands": [],
+  "identifyCommand": "get system status",
+  // "Version: FortiGate-100F v7.2.4,build1396,230131 (GA.M)"; the model is the first group.
+  "identifyPattern": "(?im)^\\s*Version\\s*:\\s*(FortiGate[\\w-]*)",
+  "hostnamePattern": "(?im)^\\s*Hostname\\s*:\\s*(\\S+)",
+  "versionCommand": "get system status",
+  "versionPattern": "Version:.*?\\b(v\\d+\\.\\d+\\.\\d+[^\\s,]*(?:,build\\d+)?)",
+  "switchVariables": [],
+  "backupCommands": [
+    "execute backup config tftp {backupfile} {tftp}"
+  ],
+  "preUpdateCommands": [],
+  // Asks "Do you want to continue? (y/n)" (answered y), then reboots into the new image.
+  "upgradeCommands": [
+    "execute restore image tftp {firmware} {tftp}"
+  ],
+  "postUpdateCommands": [],
+  // No staging: a FortiGate installs an image only by rebooting into it.
+  "stageCommands": [],
+  "activateCommands": [],
+  // New password (when the FortiGate still accepts the old one); FortiOS saves the configuration by itself.
+  // Check on one unit: changing the logged-in admin's own password may also ask for the current one.
+  "changePasswordCommands": [
+    "config system admin",
+    "edit {username}",
+    "set password {newpassword}",
+    "end"
+  ],
+  "afterPasswordChangeCommands": [],
+  // LLDP neighbor and ARP tables, in net-loom's records (see README); no MAC table (not a switch).
+  // ifIndex: order of the interfaces in "get system interface", leaving out tunnel-like types, as net-loom does.
+  "ifIndexCommand": "get system interface",
+  "ifIndexPattern": "^==\\s*\\[\\s*(?<port>[^\\]\\s]+)\\s*\\][ \\t]*\\n(?!(?:(?!^==)[\\s\\S])*?\\btype:\\s*(?:tunnel|ipsec|gre|vap-switch|lte|vdom-link)\\b)",
+  // LLDP reception must be enabled on the interfaces (set lldp-reception enable). FortiOS 7.6 renamed the command.
+  // Output: "<entry> <field>: <value>" lines; the separator splits where the entry number changes.
+  "lldpCommand": "diagnose lldp rx neighbor details || diagnose lldprx neighbor details",
+  "lldpSeparator": "(?<=^(?<entry>\\d+)\\s[^\\n]*\\n)(?=(?!\\k<entry>\\s)\\d+\\s)",
+  "lldpPattern": "(?s)\\A(?=.*?^\\d+\\s+port\\.txt:[ \\t]*(?<port>\\S+))(?:(?=.*?^\\d+\\s+chassis\\.data:[ \\t]*(?<chassis>[^\\r\\n]+?)[ \\t]*$))?(?:(?=.*?^\\d+\\s+port\\.id\\.data:[ \\t]*(?<portid>[^\\r\\n]+?)[ \\t]*$))?(?:(?=.*?^\\d+\\s+port\\.desc\\.data:[ \\t]*(?<portdesc>[^\\r\\n]+?)[ \\t]*$))?(?:(?=.*?^\\d+\\s+system\\.name\\.data:[ \\t]*(?<sysname>[^\\r\\n]+?)[ \\t]*$))?(?:(?=.*?^\\d+\\s+address\\.\\d+\\.addr:[ \\t]*(?<mgmtip>\\S+)))?",
+  // Address  Age(min)  Hardware Addr  Interface
+  "arpCommand": "get system arp",
+  "arpPattern": "^\\s*(?<ip>\\d{1,3}(?:\\.\\d{1,3}){3})\\s+\\d+\\s+(?<mac>[\\da-fA-F]{2}(?::[\\da-fA-F]{2}){5})\\s+(?<port>\\S+)",
+  "macTableCommand": "",
+  "macTablePattern": "",
+  // The config's save counter changes on every save; leave it out of config diffs.
+  "configIgnorePattern": "^#conf_file_ver=",
+  "errorPattern": "(?i)(command fail|\\bfail(ed|ure)?\\b|unknown action|parse error|\\berror:|invalid)",
+  "confirmResponse": "y",
+  "promptAnswers": []
+}

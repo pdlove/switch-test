@@ -158,7 +158,7 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
                     e.EnterStage(Stage.CollectingTables);
                     if (await CollectTablesAsync(s, e, profile, cmdTimeout, ct) is { } w) warnings.Add(w);
                 }
-                else e.Info($"{profile.Name} has no table commands (Switch types → Tables); not collecting tables");
+                else warnings.Add($"Tables not collected: {profile.Name} has no table commands (Switch types → Tables)");
             }
 
             // --- Pre-update commands (with staging: in the activate run, right before the reboot) ---
@@ -788,20 +788,31 @@ public sealed class SwitchWorker(AppSettings settings, string runLogFolder, Tftp
         var raw = new List<NeighborTables.RawOutput>();
         var problems = new List<string>();
 
+        // "a || b": run a; if the switch rejects it (error regex), run b instead (e.g. a command renamed between firmware versions).
         async Task<string?> RunAsync(string table, string command, string pattern)
         {
             if (command.Trim().Length == 0 || pattern.Trim().Length == 0) return null;
-            try
+            var choices = command.Split("||", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < choices.Length; i++)
             {
-                var output = await s.RunAsync(command.Trim(), timeout, ct);
-                raw.Add(new NeighborTables.RawOutput(table, command.Trim(), output));
-                return output;
+                try
+                {
+                    var output = await s.RunAsync(choices[i], timeout, ct);
+                    raw.Add(new NeighborTables.RawOutput(table, choices[i], output));
+                    if (i < choices.Length - 1 && FindError(output, p) is { } err)
+                    {
+                        e.Info($"Tables: '{choices[i]}' was rejected ({err}); trying '{choices[i + 1]}'");
+                        continue;
+                    }
+                    return output;
+                }
+                catch (TimeoutException ex)
+                {
+                    problems.Add($"{table}: {ex.Message}");
+                    return null;
+                }
             }
-            catch (TimeoutException ex)
-            {
-                problems.Add($"{table}: {ex.Message}");
-                return null;
-            }
+            return null;
         }
         List<T> Parse<T>(string table, string? output, Func<string, List<T>> parse)
         {
